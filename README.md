@@ -51,7 +51,7 @@ A finished tile keeps its place until a running agent needs it. A pane you close
 - Claude Code with mods (hooks modules). Tested on 2.1.358 on Linux.
 - The side-by-side view needs the full-screen layout (`/tui fullscreen`). Without it, or in a narrow terminal, the pane sits above the prompt with one line for each agent.
 - Claude Code gives a side pane at most 45% of the terminal width.
-- It opens a pane by itself only from 144 columns (110 after you have run `/ringside` once). Below that, a status line tells you to run `/ringside`.
+- It opens a pane by itself only from 144 columns (110 after you have run `/ringside`, until you close the pane by hand). Below that, a status line tells you to run `/ringside`.
 - A tile is for watching. You cannot type into a subagent there.
 - Teammates and workflow agents are not tested.
 

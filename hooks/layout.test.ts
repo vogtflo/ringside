@@ -82,6 +82,7 @@ test('control characters and escapes never reach the screen', async () => {
   expect(clean('\x1b[31mred\x1b[0m\ta\x07b')).toBe('red ab')
   expect(clean('cut \ud83d')).toBe('cut ')
   expect(clean('\x1b]0;title\x07ok')).toBe('ok')
+  expect(clean('\x1b]0;cut\nkept')).toContain('kept')
   expect(toolLine('Bash', { command: 'ls\n-la' })).toBe('› Bash ls -la')
   expect(toolLine('TaskList', {})).toBe('› TaskList')
 })

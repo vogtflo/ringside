@@ -214,3 +214,20 @@ test('the stream passes through unchanged, and an agent tile shows its text', as
   expect(lines).toContain('second block')
   await ui.unmount()
 })
+
+test('a long text stays whole when its block ends', async ($, on) => {
+  engine(on)
+  const text = `START ${'word '.repeat(200)}END`
+  on('turn.step', async function* (_: unknown, e: any) {
+    yield { kind: 'text', index: 0, text } as any
+    return { turnId: e.turnId, index: e.index, toolUses: [], stopReason: 'end_turn', answer: '', usage: null }
+  } as any)
+  await spawn($, 'long')
+
+  const stream = $.turn.step({ turnId: 't', index: 0, model: 'haiku', messageCount: 1, agentId: 'a1' } as any)
+  while (!(await stream.next()).done);
+
+  const ui = await $.ui.mount(pane(60, 40))
+  expect(await texts(ui)).toContain('START')
+  await ui.unmount()
+})

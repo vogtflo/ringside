@@ -7,7 +7,6 @@ import { capacity, clean, elapsed, grid, order, page, tail, toolLine } from './l
 const PANE = 'ringside'
 const LOG_LINES = 40
 const LIVE_CHARS = 2000
-const ENTRY_CHARS = 600
 const ENDED_LOG_LINES = 20
 const MAX_ENDED = 50
 const FLUSH_MS = 250
@@ -41,7 +40,7 @@ function patch($: EngineInterface, id: string, change: (a: Agent) => Partial<Age
   )
 }
 
-const push = (a: Agent, line: string) => [...a.log, line.slice(-ENTRY_CHARS)].slice(-LOG_LINES)
+const push = (a: Agent, line: string) => [...a.log, line].slice(-LOG_LINES)
 
 async function end($: EngineInterface, id: string, status: Status, now: number) {
   await patch($, id, a => ({
@@ -157,12 +156,10 @@ export const register: Register = on => {
     if (id !== undefined) {
       const title = oneLine(e.description || e.name || e.subagentType)
       await quiet(async () => {
-        // a known agent already started, and may have finished: only name it
-        if ((await read($, crew)).agents.some(a => a.id === id)) {
-          await patch($, id, () => ({ title }))
-        } else {
-          await start($, id, title)
-        }
+        // a known agent already started, and may have finished: only name it, unless resumed
+        const isKnown = (await read($, crew)).agents.some(a => a.id === id)
+        if (!isKnown || 'resume' in e) await start($, id, title)
+        if (e.description) await patch($, id, () => ({ title }))
       })
     }
 
@@ -258,13 +255,13 @@ export const register: Register = on => {
         </Box>
         {shown.pages > 1 && (
           <Box flexDirection="row" gap={1}>
-            <Button key="prev" plain hotkey="p" onPress={() => turnPage($, -1, shown.index)}>
+            <Button key="prev" plain hotkey="p" onPress={() => turnPage($, -1)}>
               prev
             </Button>
             <Text dimColor>
               {shown.index + 1}/{shown.pages}
             </Text>
-            <Button key="next" plain hotkey="n" onPress={() => turnPage($, 1, shown.index)}>
+            <Button key="next" plain hotkey="n" onPress={() => turnPage($, 1)}>
               next
             </Button>
           </Box>
@@ -345,10 +342,10 @@ export const register: Register = on => {
   })
 }
 
-/** `from` is the page on screen; without it the stored one is clamped to the screen's. */
-function turnPage($: EngineInterface, by: number, from?: number) {
+/** Steps from the page on screen, which may be below the stored one. */
+function turnPage($: EngineInterface, by: number) {
   return update($, crew, c => {
-    const at = from ?? Math.min(Math.max(0, c.page), drawnPages - 1)
+    const at = Math.min(c.page, drawnPages - 1)
 
     return { ...c, page: (at + by + drawnPages) % drawnPages }
   })
