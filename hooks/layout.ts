@@ -81,6 +81,7 @@ export function grid<T>(items: readonly T[], width: number, height: number, slot
 
 export function clean(text: string) {
   return text
+    .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)?/g, '')
     .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
     .replace(/[\t\r]/g, ' ')
     .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]|\p{Cs}/gu, '')

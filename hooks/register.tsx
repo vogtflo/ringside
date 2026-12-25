@@ -7,6 +7,9 @@ import { capacity, clean, elapsed, grid, order, page, tail, toolLine } from './l
 const PANE = 'ringside'
 const LOG_LINES = 40
 const LIVE_CHARS = 2000
+const ENTRY_CHARS = 600
+const ENDED_LOG_LINES = 20
+const MAX_ENDED = 50
 const FLUSH_MS = 250
 const EMPTY: Crew = { agents: [], page: 0, now: 0, isClosed: false }
 const crew = atom({ plugin: 'ringside', key: 'crew' } as const, EMPTY, { shape: 'crew-2' })
@@ -15,6 +18,20 @@ const crew = atom({ plugin: 'ringside', key: 'crew' } as const, EMPTY, { shape: 
 const quiet = (work: () => Promise<unknown>) => work().then(() => {}, () => {})
 
 const running = (c: Crew) => c.agents.filter(a => a.status === 'running').length
+const oneLine = (text: string) => clean(text).replace(/\s+/g, ' ').trim()
+
+/** Drops the oldest finished agents. Only between batches: it moves tiles. */
+function trim(agents: Agent[]) {
+  const ended = agents
+    .filter(a => a.status !== 'running')
+    .sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0))
+  const dropped = new Set(ended.slice(0, Math.max(0, ended.length - MAX_ENDED)))
+
+  return agents.filter(a => !dropped.has(a))
+}
+
+// the page count last drawn, which `next` and `prev` wrap around
+let drawnPages = 1
 
 function patch($: EngineInterface, id: string, change: (a: Agent) => Partial<Agent>) {
   return update($, crew, c =>
@@ -24,15 +41,16 @@ function patch($: EngineInterface, id: string, change: (a: Agent) => Partial<Age
   )
 }
 
-const push = (a: Agent, ...lines: string[]) => [...a.log, ...lines].slice(-LOG_LINES)
+const push = (a: Agent, line: string) => [...a.log, line.slice(-ENTRY_CHARS)].slice(-LOG_LINES)
 
-function end($: EngineInterface, id: string, status: Status, now: number) {
-  return patch($, id, a => ({
+async function end($: EngineInterface, id: string, status: Status, now: number) {
+  await patch($, id, a => ({
     status,
     endedAt: now,
     live: '',
-    log: a.live === '' ? a.log : push(a, a.live),
+    log: (a.live === '' ? a.log : push(a, a.live)).slice(-ENDED_LOG_LINES),
   }))
+  if (running(await read($, crew)) === 0) $.ui.status(undefined)
 }
 
 /** Adds the agent, or wakes it up again. */
@@ -51,7 +69,7 @@ async function start($: EngineInterface, id: string, title: string) {
       page: isNewBatch ? 0 : c.page,
       agents: known
         ? c.agents.map(a => (a.id === id ? { ...a, status: 'running' as const, endedAt: undefined } : a))
-        : [...c.agents, agent],
+        : [...(isNewBatch ? trim(c.agents) : c.agents), agent],
     }
   })
   // a pane the person closed stays closed until their next prompt
@@ -79,13 +97,16 @@ export const register: Register = on => {
       argumentHint: '[next|prev|clear|close]',
       immediate: true,
     })
-    $.clock.every(1000, () => void tick($))
+    $.clock.every(1000, () => void quiet(() => tick($)))
 
     return next(e)
   })
 
   on('session.end', async ($, e, next) => {
-    if (e.reason === 'clear') await update($, crew, () => EMPTY)
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      await quiet(() => update($, crew, () => EMPTY))
+      $.ui.status(undefined)
+    }
 
     return next(e)
   })
@@ -97,7 +118,8 @@ export const register: Register = on => {
   })
 
   on('prompt.submit', async ($, e, next) => {
-    if (e.origin.kind === 'composer') {
+    // `/ringside close` must not undo itself
+    if (e.origin.kind === 'composer' && e.command?.name !== 'ringside') {
       await quiet(() => update($, crew, c => ({ ...c, isClosed: false })))
     }
 
@@ -107,6 +129,7 @@ export const register: Register = on => {
   on('command.run', { command: 'ringside' }, async ($, e) => {
     const word = e.args.trim()
     if (word === 'close') {
+      await update($, crew, c => ({ ...c, isClosed: true }))
       await $.ui.close({ id: PANE })
 
       return { text: 'Closed.' }
@@ -122,7 +145,8 @@ export const register: Register = on => {
       return { text: 'Use /ringside, or /ringside next, prev, clear or close.' }
     }
     await update($, crew, c => ({ ...c, isClosed: false }))
-    const opened = await show($, true)
+    // paging leaves the keyboard at the prompt
+    const opened = await show($, word === '')
 
     return { text: opened.isPlaced ? 'Agents pane shown.' : 'This surface cannot show the pane.' }
   })
@@ -131,10 +155,14 @@ export const register: Register = on => {
     const spawned = await next(e)
     const id = spawned.agentId
     if (id !== undefined) {
-      const title = clean(e.description || e.name || e.subagentType)
+      const title = oneLine(e.description || e.name || e.subagentType)
       await quiet(async () => {
-        await start($, id, title)
-        await patch($, id, () => ({ title }))
+        // a known agent already started, and may have finished: only name it
+        if ((await read($, crew)).agents.some(a => a.id === id)) {
+          await patch($, id, () => ({ title }))
+        } else {
+          await start($, id, title)
+        }
       })
     }
 
@@ -146,7 +174,7 @@ export const register: Register = on => {
     if (e.agentId !== undefined) {
       await quiet(async () => {
         const info = (await $.agent.list()).find(a => a.id === e.agentId)
-        if (info !== undefined) await start($, info.id, clean(info.description || info.type))
+        if (info !== undefined) await start($, info.id, oneLine(info.description || info.type))
       })
     }
 
@@ -160,12 +188,15 @@ export const register: Register = on => {
     const stream = next(e)
     let text = ''
     let flushed = 0
+    let block = 0
     let step = await stream.next()
     while (!step.done) {
       const chunk = step.value
       yield chunk
       if (chunk.kind === 'text') {
-        text = (text + chunk.text).slice(-LIVE_CHARS)
+        const gap = text !== '' && chunk.index !== block ? '\n' : ''
+        block = chunk.index
+        text = (text + gap + chunk.text).slice(-LIVE_CHARS)
         await quiet(async () => {
           const now = await $.clock.now()
           if (now - flushed < FLUSH_MS) return
@@ -193,7 +224,6 @@ export const register: Register = on => {
     if (id !== undefined) {
       await quiet(async () => {
         await end($, id, e.reason === 'answer' ? 'done' : 'failed', await $.clock.now())
-        if (running(await read($, crew)) === 0) $.ui.status(undefined)
       })
     }
 
@@ -213,13 +243,17 @@ export const register: Register = on => {
 
     const size = isInline ? Math.min(6, height) : capacity(width, height).size
     const shown = page(order(c.agents, size), size, c.page)
-    const done = c.agents.length - running(c)
+    drawnPages = shown.pages
+    const failed = c.agents.filter(a => a.status === 'failed').length
+    const done = c.agents.length - running(c) - failed
 
     const header = (
       <Box flexDirection="row" gap={1}>
         <Box flexShrink={0}>
           <Text bold>
-            {width < 50 ? `●${running(c)} ✓${done}` : `${running(c)} running, ${done} done`}
+            {width < 50
+              ? `●${running(c)} ✓${done}${failed > 0 ? ` ✗${failed}` : ''}`
+              : `${running(c)} running, ${done} done${failed > 0 ? `, ${failed} failed` : ''}`}
           </Text>
         </Box>
         {shown.pages > 1 && (
@@ -235,12 +269,12 @@ export const register: Register = on => {
             </Button>
           </Box>
         )}
-        {done > 0 && (
+        {done + failed > 0 && (
           <Button key="clear" plain hotkey="c" onPress={() => clear($)}>
             clear
           </Button>
         )}
-        {width >= 72 && !isInline && (shown.pages > 1 || done > 0) && (
+        {width >= 72 && !isInline && (shown.pages > 1 || done + failed > 0) && (
           <Box flexShrink={1}>
             <Text dimColor wrap="truncate-end">
               {e.props.isFocused ? 'esc: back' : '/ringside for keys'}
@@ -311,9 +345,13 @@ export const register: Register = on => {
   })
 }
 
-/** `from` is the page on screen, which may be lower than the stored one. */
+/** `from` is the page on screen; without it the stored one is clamped to the screen's. */
 function turnPage($: EngineInterface, by: number, from?: number) {
-  return update($, crew, c => ({ ...c, page: Math.max(0, (from ?? c.page) + by) }))
+  return update($, crew, c => {
+    const at = from ?? Math.min(Math.max(0, c.page), drawnPages - 1)
+
+    return { ...c, page: (at + by + drawnPages) % drawnPages }
+  })
 }
 
 function clear($: EngineInterface) {
@@ -324,17 +362,24 @@ function clear($: EngineInterface) {
   }))
 }
 
-/** Advances the timers, and ends agents that stopped without a `turn.complete`. */
+/** Follows `$.agent.list()` for what no event says, and advances the timers. */
 async function tick($: EngineInterface) {
   const c = await read($, crew)
-  if (running(c) === 0) return
+  if (c.agents.length === 0) return
   const now = await $.clock.now()
   const listed = await $.agent.list()
   for (const a of c.agents) {
     const status = listed.find(one => one.id === a.id)?.status
-    if (a.status !== 'running') continue
-    if (status === 'completed') await end($, a.id, 'done', now)
+    if (status !== undefined && !a.isListed) await patch($, a.id, () => ({ isListed: true }))
+    if (a.status !== 'running') {
+      // its turn ended while it waits on background work of its own
+      if (status === 'waiting') {
+        await patch($, a.id, () => ({ status: 'running', endedAt: undefined }))
+      }
+    } else if (status === 'completed') await end($, a.id, 'done', now)
     else if (status === 'failed' || status === 'killed') await end($, a.id, 'failed', now)
+    // workflow agents are never listed, so only one seen before can go missing
+    else if (status === undefined && a.isListed) await end($, a.id, 'done', now)
   }
-  await update($, crew, old => ({ ...old, now }))
+  if (running(await read($, crew)) > 0) await update($, crew, old => ({ ...old, now }))
 }

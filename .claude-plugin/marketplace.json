@@ -1,0 +1,8 @@
+{
+  "name": "ringside",
+  "description": "Live tiles for Claude Code subagents",
+  "owner": { "name": "Florian Vogt" },
+  "plugins": [
+    { "name": "ringside", "source": "./", "description": "Live tiles for your subagents beside the main chat" }
+  ]
+}

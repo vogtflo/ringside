@@ -3,5 +3,6 @@
   "version": "0.1.0",
   "description": "Live tiles for your subagents beside the main chat",
   "license": "MIT",
+  "author": { "name": "Florian Vogt" },
   "types": "./types/index.d.ts"
 }

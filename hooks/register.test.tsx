@@ -1,4 +1,4 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
 const pane = (bodyColumns = 80, bodyRows = 30, placement: 'dock' | 'inline' = 'dock') =>
   ({
@@ -17,14 +17,16 @@ const pane = (bodyColumns = 80, bodyRows = 30, placement: 'dock' | 'inline' = 'd
   }) as const
 
 /** Stands for the engine: a clock, an agent list and spawns that number themselves. */
-function engine(on: any, list: { id: string; status: string }[] = []) {
+function engine(on: any, list: any[] = [], focus: unknown[] = []) {
   const opened: string[] = []
   let spawned = 0
   on('command.register', () => ({ value: { command: 'ringside' } }))
+  on('session.end', (_: unknown, e: any) => ({ sessionId: e.sessionId }))
+  on('ui.close', () => ({ value: undefined }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('clock.now', () => ({ value: 1000 }))
   on('agent.list', () => ({ value: list }))
-  on('ui.open', (_: unknown, e: any) => (opened.push(e.id), { value: { isPlaced: true } }))
+  on('ui.open', (_: unknown, e: any) => (opened.push(e.id), focus.push(e.focus), { value: { isPlaced: true } }))
   on('ui.status', () => ({ value: undefined }))
   on('agent.spawn', () => ({ agentId: `a${++spawned}`, model: 'haiku' }))
   on('tool.call', () => ({ result: {} }))
@@ -79,10 +81,11 @@ test('more agents than fit are paged', async ($, on) => {
   await ui.press({ key: 'next' })
   expect(await texts(ui)).toContain('job 3')
   await ui.press({ key: 'next' })
-  await ui.press({ key: 'next' })
   expect(await texts(ui)).toContain('3/3')
+  await ui.press({ key: 'next' })
+  expect(await texts(ui)).toContain('1/3')
   await ui.press({ key: 'prev' })
-  expect(await texts(ui)).toContain('2/3')
+  expect(await texts(ui)).toContain('3/3')
   await ui.unmount()
 })
 
@@ -102,5 +105,112 @@ test('a tool call of the main loop adds nothing', async ($, on) => {
 
   const ui = await $.ui.mount(pane())
   expect(await texts(ui)).toContain('No subagents yet')
+  await ui.unmount()
+})
+
+const command = ($: any, args: string) =>
+  $.command.run({ command: 'ringside', args, origin: { kind: 'composer' } })
+
+test('/ringside next wraps and leaves the keyboard at the prompt', async ($, on) => {
+  const opens: unknown[] = []
+  engine(on, [], opens)
+  for (let i = 1; i <= 3; i++) await spawn($, `job ${i}`)
+  const ui = await $.ui.mount(pane(40, 7))
+
+  for (let i = 0; i < 4; i++) await command($, 'next')
+  expect(await texts(ui)).toContain('2/3')
+  await command($, 'prev')
+  expect(await texts(ui)).toContain('1/3')
+  expect(opens.includes(true)).toBe(false)
+  await command($, '')
+  expect(opens.at(-1)).toBe(true)
+  await ui.unmount()
+})
+
+test('an agent that finished before its spawn resolved stays finished', async ($, on) => {
+  const list = [{ id: 'a1', status: 'running', description: 'quick', type: 'x' }]
+  on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
+  engine(on, list)
+
+  await $.turn.start({ text: '', turnId: 't', agentId: 'a1' } as any)
+  await $.turn.complete({ agentId: 'a1', reason: 'answer', answer: 'ok' } as any)
+  await spawn($, 'quick')
+
+  const ui = await $.ui.mount(pane())
+  expect(await texts(ui)).toContain('0 running, 1 done')
+  await ui.unmount()
+})
+
+test('/ringside close stays closed for the next batch', async ($, on) => {
+  const opened = engine(on)
+  await spawn($, 'one')
+  await command($, 'close')
+  await $.turn.complete({ agentId: 'a1', reason: 'answer', answer: 'ok' } as any)
+  await spawn($, 'two')
+  expect(opened.length).toBe(1)
+})
+
+test('the list ends agents no event ended, and revives a waiting one', async ($, on) => {
+  const clock = mock.clock(on)
+  const list: any[] = []
+  let spawned = 0
+  on('command.register', () => ({ value: { command: 'ringside' } }))
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  on('agent.list', () => ({ value: list }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('agent.spawn', () => ({ agentId: `a${++spawned}`, model: 'haiku' }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  for (const name of ['killed', 'gone', 'unlisted', 'waits']) await spawn($, name)
+  list.push({ id: 'a1', status: 'running' }, { id: 'a2', status: 'running' }, { id: 'a4', status: 'completed' })
+
+  await clock.advance(1000)
+  list.splice(0, 3, { id: 'a1', status: 'killed' }, { id: 'a4', status: 'waiting' })
+  await clock.advance(1000)
+
+  const ui = await $.ui.mount(pane())
+  // a1 killed, a2 gone, a3 never listed, a4 back from waiting
+  expect(await texts(ui)).toContain('2 running, 1 done, 1 failed')
+  await ui.unmount()
+})
+
+test('/clear empties the tiles', async ($, on) => {
+  engine(on)
+  await spawn($, 'old')
+  await $.session.end({ reason: 'clear', sessionId: 's' } as any)
+
+  const ui = await $.ui.mount(pane())
+  expect(await texts(ui)).toContain('No subagents yet')
+  await ui.unmount()
+})
+
+test('the stream passes through unchanged, and an agent tile shows its text', async ($, on) => {
+  engine(on)
+  const chunks = [
+    { kind: 'text', index: 0, text: 'first block' },
+    { kind: 'text', index: 1, text: 'second block' },
+  ]
+  on('turn.step', async function* (_: unknown, e: any) {
+    yield* chunks as any
+    return { turnId: e.turnId, index: e.index, toolUses: [], stopReason: 'end_turn', answer: '', usage: null }
+  } as any)
+  await spawn($, 'writer')
+
+  for (const agentId of [undefined, 'a1']) {
+    const stream = $.turn.step({ turnId: 't', index: 0, model: 'haiku', messageCount: 1, agentId } as any)
+    const seen: unknown[] = []
+    let step = await stream.next()
+    while (!step.done) {
+      seen.push(step.value)
+      step = await stream.next()
+    }
+    expect(seen).toEqual(chunks)
+    expect(step.value.turnId).toBe('t')
+  }
+
+  const ui = await $.ui.mount(pane())
+  const lines = (await ui.findAll({ type: 'Text' })).map((t: any) => t.text)
+  expect(lines).toContain('first block')
+  expect(lines).toContain('second block')
   await ui.unmount()
 })

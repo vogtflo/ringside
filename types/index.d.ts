@@ -8,6 +8,8 @@ export type Agent = {
   endedAt?: number
   log: string[]
   live: string
+  /** seen in `$.agent.list()`, so its absence there means it ended */
+  isListed?: boolean
 }
 
 export type Crew = { agents: Agent[]; page: number; now: number; isClosed: boolean }
