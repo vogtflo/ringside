@@ -1,0 +1,19 @@
+export type Status = 'running' | 'done' | 'failed'
+
+export type Agent = {
+  id: string
+  title: string
+  status: Status
+  startedAt: number
+  endedAt?: number
+  log: string[]
+  live: string
+}
+
+export type Crew = { agents: Agent[]; page: number; now: number; isClosed: boolean }
+
+declare module 'claude-code' {
+  interface PluginState {
+    ringside: { crew: Shaped<Crew> }
+  }
+}
