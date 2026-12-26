@@ -43,7 +43,7 @@ Each tile has a text field. Click it, or run `/ringside` and press `Tab` until t
 
 - A running agent reads the message at its next step.
 - A finished agent wakes up and answers.
-- The agent sees it as a message from its coordinator (the main chat), not as a prompt from you.
+- The agent sees it as a message from its coordinator (the main chat), not as a prompt from you. To write to it as yourself, click the window's title and type in the main prompt.
 - The main chat gets a short note with your message, so that it knows why the agent did something extra.
 - While the cursor is in a field, `n`, `p` and `c` type letters. Press `Esc` first to use them as keys.
 - A window with a half-typed message stays where it is until you send it or turn the page.
@@ -60,7 +60,7 @@ Each window has a text field. Click it, or run `/ringside` and press `Tab` until
 
 - A running agent reads the message at its next step.
 - A finished agent wakes up and answers.
-- The agent sees it as a message from its coordinator (the main chat), not as a prompt from you.
+- The agent sees it as a message from its coordinator (the main chat), not as a prompt from you. To write to it as yourself, click the window's title and type in the main prompt.
 - The main chat gets a short note with your message, so that it knows why the agent did something extra.
 - While the cursor is in a field, `n`, `p` and `c` type letters. Press `Esc` first to use them as keys.
 - While the cursor is in a field, the windows do not move.
