@@ -587,3 +587,54 @@ test('a title pressed from inside the pane opens the pane again, to hand the key
   expect(opened.length).toBe(2)
   await ui.unmount()
 })
+
+const clickName = async (
+  $: any,
+  on: any,
+  isFocused: boolean,
+  typed: Record<string, string> = {},
+  { isFilled = true, box = '', isCleared = false } = {},
+) => {
+  const opened = engine(on)
+  const filled: string[] = []
+  on('ui.view', () => ({ value: {} }))
+  on('prompt.read', () => ({ value: { text: box, cursor: box.length } }))
+  on('prompt.fill', (_: unknown, e: any) => (filled.push(e.text), { isFilled, text: e.text, cursor: 0 }))
+  on('ui.focus', { plugin: '*' }, (_: unknown) => ({}))
+  await spawn($, 'alpha')
+  await spawn($, 'beta')
+  await spawn($, 'gamma')
+  if (isCleared) await done($, 'a3')
+  const base = pane(60, 30)
+  const ui = await $.ui.mount({ ...base, props: { ...base.props, isFocused } })
+  for (const [id, text] of Object.entries(typed)) await ui.input({ key: `say:${id}`, text, kind: 'change' })
+  if (isCleared) await ui.press({ key: 'clear' })
+  await ui.press({ key: 'view:a1' })
+  await ui.unmount()
+
+  return { opened: opened.length, filled }
+}
+
+test('a name pressed from outside the pane leaves the pane alone', async ($, on) => {
+  expect((await clickName($, on, false)).opened).toBe(1)
+})
+
+test('text typed for the clicked agent moves to the main prompt', async ($, on) => {
+  expect(await clickName($, on, true, { a1: 'hello' })).toEqual({ opened: 2, filled: ['hello'] })
+})
+
+test('text typed for another agent keeps the pane as it is', async ($, on) => {
+  expect(await clickName($, on, true, { a2: 'hello' })).toEqual({ opened: 1, filled: [] })
+})
+
+test('a refused prompt keeps the pane and the typed text', async ($, on) => {
+  expect((await clickName($, on, true, { a1: 'hello' }, { isFilled: false })).opened).toBe(1)
+})
+
+test('moved text starts a new line after what the prompt holds', async ($, on) => {
+  expect((await clickName($, on, true, { a1: 'hello' }, { box: 'fix it' })).filled).toEqual(['\nhello'])
+})
+
+test('text in another window is still protected after clear', async ($, on) => {
+  expect((await clickName($, on, true, { a2: 'hello' }, { isCleared: true })).opened).toBe(1)
+})

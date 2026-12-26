@@ -76,7 +76,8 @@ export function clean(text: string) {
     .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
     .replace(/[\t\r]/g, ' ')
     // terminals disagree on the width of joined emoji, which shifts the borders
-    .replace(/[\u200b-\u200f\u2060\ufe00-\ufe0f]|\p{Emoji_Modifier}/gu, '')
+    // and the direction controls would show text in another order than it is
+    .replace(/[\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufe00-\ufe0f]|\p{Emoji_Modifier}/gu, '')
     .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]|\p{Cs}/gu, '')
 }
 

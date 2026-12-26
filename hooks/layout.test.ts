@@ -125,3 +125,7 @@ test('windows stay while a field is in use, and draw anew after', async () => {
   expect([held.tiles, held.known]).toEqual([['a'], ['a']])
   expect(plan([agent('a'), agent('b')], { ...pane, isFocused: false }, 0, { inUse: 'a' }, held).known).toEqual(['a', 'b'])
 })
+
+test('direction controls never reach the screen', async () => {
+  expect(clean('a\u202eb\u2066c\u2069d\u061c')).toBe('abcd')
+})

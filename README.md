@@ -28,7 +28,7 @@ When they do not all fit, running agents keep their windows and finished ones be
 
 Turn the mouse wheel over a window to scroll through its text. The arrows beside the run time count the lines above and below. With the cursor in a window's field, the scroll keys move that window.
 
-Click a window's title to see that agent's full transcript in the main view, and click it again to go back. The cursor moves to the main prompt, so you can type at once. Claude Code drops a finished agent's transcript after a short time; then write in its window instead.
+Click a window's title to see that agent's full transcript in the main view, and click it again to go back. The cursor moves to the main prompt, so you can type at once, and text typed in that agent's window moves with it. The cursor stays in the pane if another window holds typed text, or if you go back to the main view while any window holds text. Claude Code drops a finished agent's transcript after a short time; then write in its window instead.
 
 | Command | Effect |
 | --- | --- |

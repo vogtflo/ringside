@@ -11,8 +11,8 @@ export type Agent = {
   endedAt?: number
   log: string[]
   live: string
-  /** what the finished agent reported */
-  answer?: string
+  /** which entry is the finished agent's report, counted as `dropped` counts */
+  report?: number
   /** entries dropped from the front of the log */
   dropped?: number
   /** first line shown, while the person has scrolled away from the usual place */

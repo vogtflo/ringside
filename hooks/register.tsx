@@ -9,16 +9,17 @@ const PANE = 'ringside'
 // blank cells left and right of everything in the pane
 const PADDING = 2
 const LOG_LINES = 100
-const LOG_CHARS = 20000
+const LOG_CHARS = 30000
 const LIVE_CHARS = 8000
 const ENDED_LOG_LINES = 40
 const ENDED_LOG_CHARS = 5000
+// under LOG_CHARS, so a message typed after a long report does not push it out
 const ANSWER_CHARS = 20000
 // the state is rewritten each second while an agent runs, so finished agents are kept few
 const MAX_ENDED = 20
 const FLUSH_MS = 250
 const EMPTY: Crew = { agents: [], page: 0, now: 0, isClosed: false }
-const crew = atom({ plugin: 'ringside', key: 'crew' } as const, EMPTY, { shape: 'crew-4' })
+const crew = atom({ plugin: 'ringside', key: 'crew' } as const, EMPTY, { shape: 'crew-5' })
 
 // bookkeeping must never break the agent's own work
 const quiet = (work: () => Promise<unknown>) => work().then(() => {}, () => {})
@@ -41,6 +42,8 @@ function trim(agents: Agent[]) {
 let drawn: Drawn = { tiles: [], lines: [], index: 0, pages: 1, slots: 0, hasClear: false, known: [] }
 let focused: string | undefined
 let drafted: string | undefined
+// what is typed in each field: a pane closed and opened again comes back empty
+const drafts = new Map<string, string>()
 // where each window was last drawn, in pane cells, for the mouse wheel
 type Region = { id: string; x: number; y: number; width: number; height: number; start: number; rest: number; max: number; marks: Mark[] }
 let regions: Region[] = []
@@ -56,6 +59,8 @@ function patch($: EngineInterface, id: string, change: (a: Agent) => Partial<Age
 }
 
 const push = (a: Agent, ...lines: string[]) => keep([...a.log, ...lines], a.dropped ?? 0, LOG_LINES, LOG_CHARS)
+
+const reportOf = (a: Agent) => (a.report === undefined ? undefined : a.log[a.report - (a.dropped ?? 0)])
 
 async function end($: EngineInterface, id: string, status: Status, now: number) {
   await patch($, id, a => ({
@@ -87,7 +92,7 @@ async function start($: EngineInterface, id: string, title: string) {
         ? c.agents.map(a =>
             // a woken agent counts its time, and takes its place, from now
             a.id === id && a.status !== 'running'
-              ? { ...a, status: 'running' as const, startedAt: now, endedAt: undefined, answer: undefined, top: undefined }
+              ? { ...a, status: 'running' as const, startedAt: now, endedAt: undefined, report: undefined, top: undefined }
               : a,
           )
         : // trimming moves windows, so not while a field is in use
@@ -136,6 +141,7 @@ export const register: Register = on => {
 
   on('ui.close', { id: PANE }, async ($, e, next) => {
     focused = drafted = undefined
+    drafts.clear()
     if (e.origin.kind === 'person') await quiet(() => update($, crew, c => ({ ...c, isClosed: true })))
 
     return next(e)
@@ -180,6 +186,7 @@ export const register: Register = on => {
     const word = e.args.trim()
     if (word === 'close') {
       focused = drafted = undefined
+      drafts.clear()
       await update($, crew, c => ({ ...c, isClosed: true }))
       await $.ui.close({ id: PANE })
 
@@ -290,7 +297,9 @@ export const register: Register = on => {
           // the streamed text of the report, joined another way or cut at the front, gives way to it
           const isStreamed = text !== undefined && a.log.at(-1) === text && bare(full).endsWith(bare(text))
 
-          return { answer, ...push(isStreamed ? { ...a, log: a.log.slice(0, -1) } : a, answer) }
+          const kept = push(isStreamed ? { ...a, log: a.log.slice(0, -1) } : a, answer)
+
+          return { ...kept, report: kept.dropped + kept.log.length - 1 }
         })
       })
     }
@@ -310,7 +319,10 @@ export const register: Register = on => {
     }
 
     if (!e.props.isFocused) focused = undefined
-    if (isInline) focused = drafted = undefined
+    if (isInline) {
+      focused = drafted = undefined
+      drafts.clear()
+    }
     const byId = (id: string) => c.agents.find(a => a.id === id)
     const found = (ids: string[]) => ids.flatMap(id => byId(id) ?? [])
     drawn = plan(
@@ -391,7 +403,7 @@ export const register: Register = on => {
     const time = (a: Agent) => elapsed((a.endedAt ?? c.now) - a.startedAt)
     // the title is a button: it puts the agent's own transcript in the main view, and back
     const title = (a: Agent, columns: number) => (
-      <Button key={`view:${a.id}`} plain onPress={() => open($, e.props.view.agentId === a.id ? undefined : a.id, e.props.isFocused)}>
+      <Button key={`view:${a.id}`} plain onPress={() => open($, a.id, e.props.view.agentId === a.id, e.props.isFocused)}>
         <Text bold={a.status === 'running' || !a.isSeen} dimColor={a.status === 'done' && a.isSeen} color={look(a).title}>
           {cut(a.title, columns)}
         </Text>
@@ -401,7 +413,8 @@ export const register: Register = on => {
     /** The window's text, and how much of it is above and below what shows. */
     const body = (a: Agent, columns: number, rows: number) => {
       // a finished agent's report reads from its start, everything else from its newest line
-      const isReport = a.status !== 'running' && a.answer !== undefined && !a.log.at(-1)?.startsWith('»')
+      const text = reportOf(a)
+      const isReport = a.status !== 'running' && text !== undefined && !a.log.at(-1)?.startsWith('»')
       const entries = a.live === '' ? a.log : [...a.log, a.live]
       const marked = entries.flatMap((entry, i) => {
         // counted without spaces, a place in an entry is the same at every width
@@ -420,7 +433,7 @@ export const register: Register = on => {
         })
       })
       const marks = marked.map(line => line.at)
-      const report = isReport ? display([a.answer!], columns).length : 0
+      const report = isReport ? display([text!], columns).length : 0
       const top = a.top === undefined ? undefined : lineOf(marks, a.top)
       const at = span(marked.length, rows, top, isReport ? Math.max(0, marked.length - report) : undefined)
 
@@ -474,7 +487,10 @@ export const register: Register = on => {
             placeholder="› write"
             submitLabel="send"
             onInput={text => {
-              drafted = text === '' ? undefined : a.id
+              drafts.delete(a.id)
+              if (text !== '') drafts.set(a.id, text)
+              // the window edited last that still holds text
+              drafted = [...drafts.keys()].at(-1)
             }}
             onSubmit={text => say($, a.id, text)}
           />
@@ -491,7 +507,7 @@ export const register: Register = on => {
         </Box>
         <Box flexShrink={1}>
           <Text dimColor wrap="truncate-end">
-            {oneLine(a.answer ?? a.log.at(-1) ?? '')}
+            {oneLine(reportOf(a) ?? a.log.at(-1) ?? '')}
           </Text>
         </Box>
       </Box>
@@ -548,23 +564,43 @@ async function markSeen($: EngineInterface) {
   }))
 }
 
-/** `undefined` goes back to the main conversation. `hasKeys`: the pane holds the keyboard. */
-async function open($: EngineInterface, agentId: string | undefined, hasKeys: boolean) {
-  const moved = await $.ui.view(agentId === undefined ? {} : { agentId })
-  if (moved.deny !== undefined) $.ui.toast(`ringside: no transcript to show (${oneLine(moved.deny)}). Write in the window instead.`)
-  // no call moves the cursor to the prompt: a pane closed and opened again hands the keys back
-  else if (hasKeys) {
-    focused = drafted = undefined
-    await quiet(async () => {
-      await $.ui.close({ id: PANE })
-      await show($)
-    })
+/** Shows the agent's transcript in the main view, or goes back. `hasKeys`: the pane holds the keyboard. */
+async function open($: EngineInterface, id: string, isShown: boolean, hasKeys: boolean) {
+  const moved = await $.ui.view(isShown ? {} : { agentId: id })
+  const hasWindow = drawn.tiles.includes(id)
+  if (moved.deny !== undefined) {
+    const hint = hasWindow ? ' Write in the window instead.' : ''
+    $.ui.toast(`ringside: no transcript to show (${oneLine(moved.deny)}).${hint}`)
+    if (hasWindow) {
+      await quiet(async () => {
+        if ((await $.ui.focus({ requestId: PANE, key: `say:${id}` })).deny === undefined) focused = id
+      })
+    }
+
+    return
   }
+  // no call moves the cursor to the prompt: a pane closed and opened again hands the keys back,
+  // and empties its fields, so not while another window on screen holds text
+  if (!hasKeys || drawn.tiles.some(other => drafts.has(other) && (isShown || other !== id))) return
+  const draft = hasWindow ? drafts.get(id) : undefined
+  await quiet(async () => {
+    // the text is in the prompt before its field goes
+    if (draft !== undefined) {
+      const box = await $.prompt.read()
+      const filled = await $.prompt.fill({ text: `${box.text === '' ? '' : '\n'}${draft}`, mode: 'append' })
+      if (!filled.isFilled) return
+    }
+    focused = drafted = undefined
+    drafts.clear()
+    await $.ui.close({ id: PANE })
+    await show($)
+  })
 }
 
 /** Sends what the person typed in a tile to that agent. */
 async function say($: EngineInterface, id: string, typed: string) {
   drafted = undefined
+  drafts.delete(id)
   const text = typed.trim()
   if (text === '') return
   const sent = await $.session
@@ -623,7 +659,7 @@ async function tick($: EngineInterface) {
     if (a.status !== 'running') {
       // its turn ended while it waits on background work of its own
       if (status === 'waiting') {
-        await patch($, a.id, () => ({ status: 'running', endedAt: undefined, answer: undefined }))
+        await patch($, a.id, () => ({ status: 'running', endedAt: undefined, report: undefined }))
       }
     } else if (status === 'completed') await end($, a.id, 'done', now)
     else if (status === 'failed' || status === 'killed') await end($, a.id, 'failed', now)
