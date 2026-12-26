@@ -519,7 +519,7 @@ export const register: Register = on => {
           {header}
           {view.tiles.map(oneRow)}
           <Text dimColor wrap="truncate-end">
-            No windows here: they need full screen (/tui fullscreen).
+            No windows here: use full screen and a wider terminal.
           </Text>
         </Box>
       )
@@ -580,8 +580,9 @@ async function open($: EngineInterface, id: string, isShown: boolean, hasKeys: b
     return
   }
   // no call moves the cursor to the prompt: a pane closed and opened again hands the keys back,
-  // and empties its fields, so not while another window on screen holds text
-  if (!hasKeys || drawn.tiles.some(other => drafts.has(other) && (isShown || other !== id))) return
+  // and empties its fields, so not while another agent's field holds text, on this page or not
+  const { agents } = await read($, crew)
+  if (!hasKeys || agents.some(a => drafts.has(a.id) && (isShown || a.id !== id))) return
   const draft = hasWindow ? drafts.get(id) : undefined
   await quiet(async () => {
     // the text is in the prompt before its field goes

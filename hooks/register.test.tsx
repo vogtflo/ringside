@@ -638,3 +638,18 @@ test('moved text starts a new line after what the prompt holds', async ($, on) =
 test('text in another window is still protected after clear', async ($, on) => {
   expect((await clickName($, on, true, { a2: 'hello' }, { isCleared: true })).opened).toBe(1)
 })
+
+test('a name click keeps the text typed on another page', async ($, on) => {
+  const opened = engine(on)
+  on('ui.view', () => ({ value: {} }))
+  on('ui.focus', { plugin: '*' }, (_: unknown) => ({}))
+  await spawn($, 'alpha')
+  await spawn($, 'beta')
+  const base = pane(40, 8)
+  const ui = await $.ui.mount({ ...base, props: { ...base.props, isFocused: true } })
+  await ui.input({ key: 'say:a1', text: 'hello', kind: 'change' })
+  await ui.press({ key: 'next' })
+  await ui.press({ key: 'view:a2' })
+  expect(opened.length).toBe(1)
+  await ui.unmount()
+})
