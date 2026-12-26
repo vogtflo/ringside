@@ -231,3 +231,28 @@ test('a long text stays whole when its block ends', async ($, on) => {
   expect(await texts(ui)).toContain('START')
   await ui.unmount()
 })
+
+test('text typed in a tile goes to that agent', async ($, on) => {
+  engine(on)
+  const sent: unknown[] = []
+  const toasts: string[] = []
+  on('session.send', (_: unknown, e: any) => {
+    sent.push([e.to, e.text])
+    return e.text === 'lost' ? { isDelivered: false, reason: 'gone' } : { isDelivered: true }
+  })
+  on('ui.toast', (_: unknown, e: any) => (toasts.push(e.text), { value: undefined }))
+  await spawn($, 'first')
+  await spawn($, 'second')
+
+  const ui = await $.ui.mount(pane())
+  await ui.input({ key: 'say:a2', text: '  hurry up ' })
+  await ui.input({ key: 'say:a2', text: '   ' })
+  await ui.input({ key: 'say:a1', text: 'lost' })
+  expect(sent.length).toBe(2)
+  expect(JSON.stringify(sent[0])).toContain('a2')
+  const screen = await texts(ui)
+  expect(screen).toContain('» hurry up')
+  expect(screen).toContain('» not sent: gone')
+  expect(toasts).toEqual(['ringside: not sent: gone'])
+  await ui.unmount()
+})

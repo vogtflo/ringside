@@ -4,16 +4,7 @@ Watch your Claude Code subagents work, side by side with the main chat.
 
 ringside is a mod for Claude Code. When Claude starts a subagent, a pane opens beside the chat with one live tile for each agent: its name, run time, tool calls and latest text. The main chat stays where it is.
 
-```
- main chat                  │ 3 running, 0 done
-                            │╭──────────────────╮╭─────────────────╮
- ● 3 agents launched        ││ ● alpha     0:08 ││ ● beta     0:08 │
-                            ││ › Bash npm test  ││ › Read api.ts   │
-                            │╰──────────────────╯╰─────────────────╯
-                            │╭─────────────────────────────────────╮
-                            ││ ✓ gamma                        0:07 │
- ❯                          │╰─────────────────────────────────────╯
-```
+![Four agent windows beside the chat](assets/screenshot.png)
 
 ## Install
 
@@ -42,6 +33,15 @@ The pane opens by itself with the first subagent. Tiles get smaller as more agen
 
 With the keyboard in the pane: `n` next page, `p` previous page, `c` clear, `Esc` back to the prompt. Mouse clicks work too.
 
+## Write to a subagent
+
+Each tile has a text field. Click it, or run `/ringside` and press `Tab` until the cursor is in it. Type and press `Enter`.
+
+- A running agent reads the message at its next step.
+- A finished agent wakes up and answers.
+- The agent receives it as a message from the ringside plugin, not as your own prompt, so it cannot approve permissions that way.
+- The main chat can see in the agent's report that it did something you asked for.
+
 `●` running, `✓` done, `✗` failed or stopped.
 
 A finished tile keeps its place until a running agent needs it. A pane you close stays closed until your next prompt.
@@ -52,7 +52,7 @@ A finished tile keeps its place until a running agent needs it. A pane you close
 - The side-by-side view needs the full-screen layout (`/tui fullscreen`). Without it, or in a narrow terminal, the pane sits above the prompt with one line for each agent.
 - Claude Code gives a side pane at most 45% of the terminal width.
 - It opens a pane by itself only from 144 columns (110 after you have run `/ringside`, until you close the pane by hand). Below that, a status line tells you to run `/ringside`.
-- A tile is for watching. You cannot type into a subagent there.
+- The one-line view has no text fields.
 - Teammates and workflow agents are not tested.
 
 ## Develop

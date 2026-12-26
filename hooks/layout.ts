@@ -64,16 +64,13 @@ export function grid<T>(items: readonly T[], width: number, height: number, slot
   while (columns < fit.columns && Math.ceil(slots / columns) > fit.rows) columns++
   const rows = Math.ceil(slots / columns)
 
+  // every row has the same columns, so the vertical borders line up
   return Array.from({ length: Math.ceil(items.length / columns) }, (_, r) => {
-    const row = items.slice(r * columns, (r + 1) * columns)
     const tileHeight = Math.floor(height / rows) + (r < height % rows ? 1 : 0)
 
-    // a single page stretches its last row; a paged grid keeps every tile in its column
-    const across = slots > items.length ? columns : row.length
-
-    return row.map((item, c) => ({
+    return items.slice(r * columns, (r + 1) * columns).map((item, c) => ({
       item,
-      width: Math.floor(width / across) + (c < width % across ? 1 : 0),
+      width: Math.floor(width / columns) + (c < width % columns ? 1 : 0),
       height: tileHeight,
     }))
   })
@@ -84,19 +81,41 @@ export function clean(text: string) {
     .replace(/\x1b\][^\x07\x1b\n]*(\x07|\x1b\\)?/g, '')
     .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
     .replace(/[\t\r]/g, ' ')
+    // terminals disagree on the width of joined emoji, which shifts the borders
+    .replace(/[\u200b-\u200f\u2060\ufe00-\ufe0f]|\p{Emoji_Modifier}/gu, '')
     .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]|\p{Cs}/gu, '')
 }
 
-/** The last `count` display lines of the text, hard-wrapped to `width`. */
+// terminal cells of one character: East Asian wide and emoji take two
+const WIDE =
+  /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}]|\p{Emoji_Presentation}/u
+const cells = (char: string) => (/\p{Mn}|\p{Me}/u.test(char) ? 0 : WIDE.test(char) ? 2 : 1)
+
+function wrap(line: string, width: number) {
+  const out: string[] = []
+  let part = ''
+  let used = 0
+  for (const char of line) {
+    const size = cells(char)
+    if (used + size > width && part !== '') {
+      out.push(part)
+      part = ''
+      used = 0
+    }
+    part += char
+    used += size
+  }
+
+  return part === '' ? out : [...out, part]
+}
+
+/** The last `count` display lines of the text, hard-wrapped to `width` cells. */
 export function tail(lines: readonly string[], width: number, count: number): string[] {
   const out: string[] = []
   for (let i = lines.length - 1; i >= 0 && out.length < count; i--) {
     const parts = lines[i]!.split('\n').filter(l => l.trim() !== '')
     for (let j = parts.length - 1; j >= 0 && out.length < count; j--) {
-      const chars = Array.from(parts[j]!)
-      const wrapped: string[] = []
-      for (let k = 0; k < chars.length; k += width) wrapped.push(chars.slice(k, k + width).join(''))
-      out.unshift(...wrapped.slice(-(count - out.length)))
+      out.unshift(...wrap(parts[j]!, width).slice(-(count - out.length)))
     }
   }
 

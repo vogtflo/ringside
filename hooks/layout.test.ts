@@ -30,10 +30,10 @@ test('tiles stack first and add columns only when rows run out', async () => {
   expect(shape(3, 100, 14)).toEqual([2, 1])
 })
 
-test('tiles fill the whole width and height', async () => {
+test('every row has the same columns, and they fill the pane', async () => {
   const rows = grid([1, 2, 3], 101, 17)
 
-  expect(rows.map(r => r.reduce((sum, t) => sum + t.width, 0))).toEqual([101, 101])
+  expect(rows.map(r => r.map(t => t.width))).toEqual([[51, 50], [51]])
   expect(rows.reduce((sum, r) => sum + r[0]!.height, 0)).toBe(17)
 })
 
@@ -76,6 +76,12 @@ test('a page past the end shows the last page', async () => {
 test('the tail keeps the newest display lines', async () => {
   expect(tail(['one', 'abcdefgh\n\nlast'], 4, 3)).toEqual(['abcd', 'efgh', 'last'])
   expect(tail(['abcdefgh'], 4, 0)).toEqual([])
+})
+
+test('wrapping counts cells, so wide characters fit', async () => {
+  expect(tail(['静かな朝'], 4, 3)).toEqual(['静か', 'な朝'])
+  expect(tail(['ab☕cd'], 4, 3)).toEqual(['ab☕', 'cd'])
+  expect(clean('⚠\ufe0f 👍🏽 👨\u200d👩')).toBe('⚠ 👍 👨👩')
 })
 
 test('control characters and escapes never reach the screen', async () => {

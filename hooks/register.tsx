@@ -228,7 +228,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const { Box, Text, Button, Input } = $.ui.resolve(e)
     const c = await read($, crew)
     const width = Math.max(10, e.props.bodyColumns)
     const isInline = e.props.placement === 'inline'
@@ -324,15 +324,27 @@ export const register: Register = on => {
                 height={tile.height}
               >
                 {head(tile.item)}
-                {tail(
-                  tile.item.live === '' ? tile.item.log : [...tile.item.log, tile.item.live],
-                  Math.max(1, tile.width - 4),
-                  Math.max(0, tile.height - 3),
-                ).map(line => (
-                  <Text dimColor={line.startsWith('›')} wrap="truncate-end">
-                    {line}
-                  </Text>
-                ))}
+                <Box flexDirection="column" flexGrow={1}>
+                  {tail(
+                    tile.item.live === '' ? tile.item.log : [...tile.item.log, tile.item.live],
+                    Math.max(1, tile.width - 4),
+                    Math.max(0, tile.height - 4),
+                  ).map(line => (
+                    <Text
+                      color={line.startsWith('»') ? 'suggestion' : undefined}
+                      dimColor={line.startsWith('›')}
+                      wrap="truncate-end"
+                    >
+                      {line}
+                    </Text>
+                  ))}
+                </Box>
+                <Input
+                  key={`say:${tile.item.id}`}
+                  placeholder={tile.item.status === 'running' ? '» write to this agent' : '» write to resume'}
+                  submitLabel="send"
+                  onSubmit={text => say($, tile.item.id, text)}
+                />
               </Box>
             ))}
           </Box>
@@ -340,6 +352,18 @@ export const register: Register = on => {
       </Box>
     )
   })
+}
+
+/** Sends what the person typed in a tile to that agent. */
+async function say($: EngineInterface, id: string, typed: string) {
+  const text = typed.trim()
+  if (text === '') return
+  const sent = await $.session
+    .send({ to: { agentId: id }, text })
+    .catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
+  const line = sent.isDelivered ? `» ${oneLine(text)}` : `» not sent: ${oneLine(sent.reason)}`
+  if (!sent.isDelivered) $.ui.toast(`ringside: ${line.slice(2)}`)
+  await patch($, id, a => ({ log: push(a, line) }))
 }
 
 /** Steps from the page on screen, which may be below the stored one. */
