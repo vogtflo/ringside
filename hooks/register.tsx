@@ -2,13 +2,14 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Agent, Crew, Status } from '../types'
-import { arrange, clean, cut, elapsed, grid, head, page, size, tail, toolLine } from './layout'
+import { arrange, clean, cut, display, elapsed, grid, page, span, toolLine } from './layout'
 
 const PANE = 'ringside'
-const LOG_LINES = 40
-const LIVE_CHARS = 2000
-const ENDED_LOG_LINES = 20
-const ANSWER_CHARS = 4000
+const LOG_LINES = 100
+const LOG_CHARS = 20000
+const LIVE_CHARS = 8000
+const ENDED_LOG_LINES = 40
+const ANSWER_CHARS = 8000
 const MAX_ENDED = 50
 const FLUSH_MS = 250
 const EMPTY: Crew = { agents: [], page: 0, now: 0, isClosed: false }
@@ -35,6 +36,9 @@ function trim(agents: Agent[]) {
 let drawn = { tiles: [] as string[], lines: [] as string[], index: 0, pages: 1, slots: 0, hasClear: false }
 let focused: string | undefined
 let drafted: string | undefined
+// where each window was last drawn, in pane cells, for the mouse wheel
+let regions: { id: string; x: number; y: number; width: number; height: number; start: number; rest: number; max: number }[] =
+  []
 
 function patch($: EngineInterface, id: string, change: (a: Agent) => Partial<Agent>) {
   return update($, crew, c =>
@@ -44,12 +48,20 @@ function patch($: EngineInterface, id: string, change: (a: Agent) => Partial<Age
   )
 }
 
-const push = (a: Agent, line: string) => [...a.log, line].slice(-LOG_LINES)
+/** The newest entries that fit the limits, to scroll back through. */
+function push(a: Agent, ...lines: string[]) {
+  const log = [...a.log, ...lines].slice(-LOG_LINES)
+  let chars = log.reduce((sum, line) => sum + line.length, 0)
+  while (chars > LOG_CHARS && log.length > 1) chars -= log.shift()!.length
+
+  return log
+}
 
 async function end($: EngineInterface, id: string, status: Status, now: number) {
   await patch($, id, a => ({
     status,
     endedAt: now,
+    top: undefined,
     live: '',
     isSeen: false,
     log: (a.live === '' ? a.log : push(a, a.live)).slice(-ENDED_LOG_LINES),
@@ -75,7 +87,7 @@ async function start($: EngineInterface, id: string, title: string) {
         ? c.agents.map(a =>
             // a woken agent counts its time, and takes its place, from now
             a.id === id && a.status !== 'running'
-              ? { ...a, status: 'running' as const, startedAt: now, endedAt: undefined, answer: undefined }
+              ? { ...a, status: 'running' as const, startedAt: now, endedAt: undefined, answer: undefined, top: undefined }
               : a,
           )
         : [...(isNewBatch ? trim(c.agents) : c.agents), agent],
@@ -134,6 +146,23 @@ export const register: Register = on => {
     await quiet(() => markSeen($))
 
     return moved
+  })
+
+  // the wheel over a window scrolls that window; the scroll keys scroll the one in use
+  on('ui.scroll', { requestId: PANE }, async ($, e, next) => {
+    if (e.origin.kind !== 'person') return next(e)
+    const at = e.pointer
+    const region = at
+      ? regions.find(
+          r => at.column >= r.x && at.column < r.x + r.width && at.row >= r.y && at.row < r.y + r.height,
+        )
+      : regions.find(r => r.id === (drafted ?? focused))
+    if (region === undefined) return next(e)
+    const start = Math.min(region.max, Math.max(0, region.start + e.by))
+    region.start = start
+    await quiet(() => patch($, region.id, () => ({ top: start === region.rest ? undefined : start })))
+
+    return {}
   })
 
   on('prompt.submit', async ($, e, next) => {
@@ -286,6 +315,7 @@ export const register: Register = on => {
           hasClear: c.agents.some(a => a.status !== 'running'),
         }
     drawn = { ...view, tiles: view.tiles.map(a => a.id), lines: view.lines.map(a => a.id) }
+    regions = []
 
     const failed = c.agents.filter(a => a.status === 'failed').length
     const done = c.agents.length - running(c) - failed
@@ -351,43 +381,73 @@ export const register: Register = on => {
       </Button>
     )
 
-    /** `─ ● name ───── 0:31 ─` across the tile. */
-    const rule = (a: Agent, columns: number) => {
-      const clock = time(a)
-      const room = Math.max(1, columns - clock.length - 9)
-      const name = cut(a.title, room)
-
-      return (
-        <Box flexDirection="row" flexShrink={0}>
-          <Text dimColor>─ </Text>
-          <Text color={look(a).color}>{e.props.view.agentId === a.id ? '▶' : look(a).mark} </Text>
-          {title(a, room)}
-          <Text dimColor>
-            {' '}
-            {'─'.repeat(Math.max(1, columns - size(name) - clock.length - 8))} {clock} ─
-          </Text>
-        </Box>
-      )
-    }
-
+    /** The window's text, and how much of it is above and below what shows. */
     const body = (a: Agent, columns: number, rows: number) => {
       // a finished agent's report reads from its start, everything else from its newest line
       const isReport = a.status !== 'running' && a.answer !== undefined && !a.log.at(-1)?.startsWith('»')
-      const lines = isReport
-        ? head(a.answer!, columns, rows)
-        : tail(a.live === '' ? a.log : [...a.log, a.live], columns, rows)
+      const entries = a.live === '' ? a.log : [...a.log, a.live]
+      const marked = entries.flatMap(entry =>
+        display([entry], columns).map(text => ({
+          text,
+          color: entry.startsWith('»') ? ('suggestion' as const) : undefined,
+          isDim: entry.startsWith('›'),
+        })),
+      )
+      const report = isReport ? display([a.answer!], columns).length : 0
+      const at = span(marked.length, rows, a.top, isReport ? Math.max(0, marked.length - report) : undefined)
+
+      return {
+        ...at,
+        lines: marked.slice(at.start, at.start + rows),
+        above: at.start,
+        below: Math.max(0, marked.length - at.start - rows),
+      }
+    }
+
+    const tile = (a: Agent, x: number, y: number, columns: number, rows: number) => {
+      // two borders, the title and the field
+      const room = Math.max(0, rows - 4)
+      const shown = body(a, Math.max(1, columns - 4), room)
+      regions.push({ id: a.id, x, y, width: columns, height: rows, start: shown.start, rest: shown.rest, max: shown.max })
+      const more = `${shown.above > 0 ? `↑${shown.above} ` : ''}${shown.below > 0 ? `↓${shown.below} ` : ''}`
 
       return (
-        <Box flexDirection="column" flexGrow={1} flexShrink={1} overflow="hidden" paddingX={1}>
-          {lines.map(line => (
-            <Text
-              color={line.startsWith('»') ? 'suggestion' : undefined}
-              dimColor={line.startsWith('›')}
-              wrap="truncate-end"
-            >
-              {line}
-            </Text>
-          ))}
+        <Box
+          flexDirection="column"
+          borderStyle="round"
+          borderColor={a.status === 'failed' ? 'error' : 'promptBorder'}
+          paddingX={1}
+          width={columns}
+          height={rows}
+        >
+          <Box flexDirection="row" flexShrink={0} gap={1}>
+            <Text color={look(a).color}>{e.props.view.agentId === a.id ? '▶' : look(a).mark}</Text>
+            <Box flexGrow={1} flexShrink={1}>
+              {title(a, Math.max(4, columns - 8 - more.length - time(a).length))}
+            </Box>
+            <Box flexShrink={0}>
+              <Text dimColor>
+                {more}
+                {time(a)}
+              </Text>
+            </Box>
+          </Box>
+          <Box flexDirection="column" flexGrow={1} flexShrink={1} overflow="hidden">
+            {shown.lines.map(line => (
+              <Text color={line.color} dimColor={line.isDim} wrap="truncate-end">
+                {line.text}
+              </Text>
+            ))}
+          </Box>
+          <Input
+            key={`say:${a.id}`}
+            placeholder="› write"
+            submitLabel="send"
+            onInput={text => {
+              drafted = text === '' ? undefined : a.id
+            }}
+            onSubmit={text => say($, a.id, text)}
+          />
         </Box>
       )
     }
@@ -420,38 +480,28 @@ export const register: Register = on => {
     }
 
     const area = Math.max(3, height - view.lines.length)
+    // one row of header above the windows
+    let top = 1
 
     return (
       <Box flexDirection="column">
         {header}
-        {grid(view.tiles, width, area, Math.max(view.slots, view.tiles.length)).map(row => (
-          <Box flexDirection="row">
-            {row.map((tile, i) => [
-              i > 0 && (
-                <Box flexDirection="column" width={1}>
-                  {Array.from({ length: tile.height }, () => (
-                    <Text dimColor>│</Text>
-                  ))}
-                </Box>
-              ),
-              <Box flexDirection="column" width={tile.width} height={tile.height}>
-                {rule(tile.item, tile.width)}
-                {body(tile.item, Math.max(1, tile.width - 2), Math.max(0, tile.height - 2))}
-                <Box paddingX={1}>
-                  <Input
-                    key={`say:${tile.item.id}`}
-                    placeholder="› write"
-                    submitLabel="send"
-                    onInput={text => {
-                      drafted = text === '' ? undefined : tile.item.id
-                    }}
-                    onSubmit={text => say($, tile.item.id, text)}
-                  />
-                </Box>
-              </Box>,
-            ])}
-          </Box>
-        ))}
+        {grid(view.tiles, width, area, Math.max(view.slots, view.tiles.length)).map(row => {
+          const y = top
+          top += row[0]!.height
+          let left = 0
+
+          return (
+            <Box flexDirection="row" gap={1}>
+              {row.map(cell => {
+                const x = left
+                left += cell.width + 1
+
+                return tile(cell.item, x, y, cell.width, cell.height)
+              })}
+            </Box>
+          )
+        })}
         {view.lines.map(oneRow)}
       </Box>
     )
@@ -485,7 +535,7 @@ async function say($: EngineInterface, id: string, typed: string) {
   if (!sent.isDelivered) $.ui.toast(`ringside: not sent: ${oneLine(sent.reason)}`)
   // the field is empty by now, so the log keeps what was typed; the short notice stays in view
   const lines = sent.isDelivered ? [`» ${oneLine(text)}`] : [`» ${oneLine(text)}`, '» not sent']
-  await patch($, id, a => ({ log: [...a.log, ...lines].slice(-LOG_LINES) }))
+  await patch($, id, a => ({ log: push(a, ...lines), top: undefined }))
   if (sent.isDelivered) await quiet(() => tellMain($, id, text))
 }
 

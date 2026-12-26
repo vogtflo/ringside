@@ -107,29 +107,25 @@ function wrap(line: string, width: number) {
   return part === '' ? out : [...out, part]
 }
 
-const display = (text: string, width: number) =>
-  text
-    .split('\n')
-    .filter(l => l.trim() !== '')
-    .flatMap(l => wrap(l, width))
+/** All display lines of the entries, wrapped to `width` cells. */
+export const display = (entries: readonly string[], width: number) =>
+  entries.flatMap(text =>
+    text
+      .split('\n')
+      .filter(l => l.trim() !== '')
+      .flatMap(l => wrap(l, width)),
+  )
 
-/** The last `count` display lines of the text, wrapped to `width` cells. */
-export function tail(lines: readonly string[], width: number, count: number): string[] {
-  const out: string[] = []
-  for (let i = lines.length - 1; i >= 0 && out.length < count; i--) {
-    out.unshift(...display(lines[i]!, width).slice(-(count - out.length)))
-  }
+/**
+ * The part of `total` lines a window of `rows` shows. It rests on `anchor`, where
+ * a report begins, or else on the newest line; `top` is where the person scrolled.
+ */
+export function span(total: number, rows: number, top: number | undefined, anchor?: number) {
+  const end = Math.max(0, total - rows)
+  const rest = anchor ?? end
+  const max = Math.max(end, rest)
 
-  return out
-}
-
-/** The first `count` display lines, the last of them marked when more follow. */
-export function head(text: string, width: number, count: number): string[] {
-  if (count <= 0) return []
-  const all = display(text, width)
-  if (all.length <= count) return all
-
-  return [...all.slice(0, count - 1), `${cut(all[count - 1]!, width - 1)}…`]
+  return { rest, max, start: Math.min(max, Math.max(0, top ?? rest)) }
 }
 
 /** The text cut to `width` cells. */
@@ -144,8 +140,6 @@ export function cut(text: string, width: number) {
 
   return out
 }
-
-export const size = (text: string) => [...text].reduce((sum, char) => sum + cells(char), 0)
 
 export function elapsed(ms: number) {
   const s = Math.max(0, Math.floor(ms / 1000))

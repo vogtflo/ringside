@@ -415,3 +415,28 @@ test('the one-line view pages past six agents', async ($, on) => {
   expect(await texts(ui)).toContain('2/2')
   await ui.unmount()
 })
+
+test('the wheel over a window scrolls that window alone', async ($, on) => {
+  engine(on)
+  let moved = 0
+  on('ui.scroll', () => (moved++, {}))
+  await spawn($, 'first')
+  await spawn($, 'second')
+  for (let i = 1; i <= 30; i++) await $.tool.call({ tool: 'Bash', command: `step-${i}.`, agentId: 'a1' } as any)
+
+  const ui = await $.ui.mount(pane(60, 24))
+  expect(await texts(ui)).toContain('step-30.')
+  expect((await texts(ui)).includes('step-1.')).toBe(false)
+  const wheel = (by: number, row: number) =>
+    $.ui.scroll({ component: 'Pane', requestId: 'ringside', offset: 0, by, bodyRows: 24, contentRows: 24,
+      origin: { kind: 'person' }, pointer: { column: 5, row } } as any)
+  await wheel(-100, 3)
+  expect(await texts(ui)).toContain('step-1.')
+  expect(moved).toBe(0)
+  await wheel(100, 3)
+  expect(await texts(ui)).toContain('step-30.')
+  // over the header nothing of ours scrolls
+  await wheel(-1, 0)
+  expect(moved).toBe(1)
+  await ui.unmount()
+})

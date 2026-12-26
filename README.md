@@ -26,6 +26,8 @@ The pane opens by itself with the first subagent. Windows share the pane in one 
 
 When they do not all fit, running agents keep their windows and finished ones become one line each. What still does not fit is split into pages.
 
+Turn the mouse wheel over a window to scroll through its text. The arrows beside the run time count the lines above and below. With the cursor in a window's field, the scroll keys move that window.
+
 Click a window's title to see that agent's full transcript in the main view, and click it again to go back.
 
 | Command | Effect |

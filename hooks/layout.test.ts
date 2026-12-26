@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { arrange, capacity, clean, grid, head, page, tail, toolLine } from './layout'
+import { arrange, capacity, clean, display, grid, page, span, toolLine } from './layout'
 import type { Agent } from '../types'
 
 const agent = (id: string, status: Agent['status'], endedAt?: number): Agent => ({
@@ -55,14 +55,17 @@ test('running agents and lines that do not fit share the pages', async () => {
   expect(arrange(all, 40, 7, 9).index).toBe(2)
 })
 
-test('a report reads from its start and marks what is cut', async () => {
-  expect(head('one two three four', 8, 4)).toEqual(['one two', 'three', 'four'])
-  expect(head('one two three four', 8, 2)).toEqual(['one two', 'three…'])
-  expect(head('x', 8, 0)).toEqual([])
+test('a window rests on the report or the newest line, and scrolls from there', async () => {
+  expect(span(20, 5, undefined).start).toBe(15)
+  expect(span(20, 5, 3).start).toBe(3)
+  expect(span(20, 5, 99).start).toBe(15)
+  // a report of 3 lines after 17 older ones starts the window, with blank rows under it
+  expect(span(20, 5, undefined, 17)).toEqual({ rest: 17, max: 17, start: 17 })
+  expect(span(3, 5, undefined).start).toBe(0)
 })
 
 test('lines break between words', async () => {
-  expect(tail(['the sleep finished'], 10, 3)).toEqual(['the sleep', 'finished'])
+  expect(display(['the sleep finished'], 10)).toEqual(['the sleep', 'finished'])
 })
 
 test('a page past the end shows the last page', async () => {
@@ -70,14 +73,9 @@ test('a page past the end shows the last page', async () => {
   expect(page([], 2, 0)).toEqual({ index: 0, pages: 1, items: [] })
 })
 
-test('the tail keeps the newest display lines', async () => {
-  expect(tail(['one', 'abcdefgh\n\nlast'], 4, 3)).toEqual(['abcd', 'efgh', 'last'])
-  expect(tail(['abcdefgh'], 4, 0)).toEqual([])
-})
-
 test('wrapping counts cells, so wide characters fit', async () => {
-  expect(tail(['静かな朝'], 4, 3)).toEqual(['静か', 'な朝'])
-  expect(tail(['ab☕cd'], 4, 3)).toEqual(['ab☕', 'cd'])
+  expect(display(['静かな朝'], 4)).toEqual(['静か', 'な朝'])
+  expect(display(['ab☕cd'], 4)).toEqual(['ab☕', 'cd'])
   expect(clean('⚠\ufe0f 👍🏽 👨\u200d👩')).toBe('⚠ 👍 👨👩')
 })
 

@@ -10,6 +10,8 @@ export type Agent = {
   live: string
   /** what the finished agent reported */
   answer?: string
+  /** first line shown, while the person has scrolled away from the usual place */
+  top?: number
   /** the person has looked since it finished */
   isSeen?: boolean
   /** seen in `$.agent.list()`, so its absence there means it ended */
