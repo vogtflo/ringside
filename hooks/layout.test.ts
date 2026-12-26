@@ -91,4 +91,6 @@ test('control characters and escapes never reach the screen', async () => {
   expect(clean('\x1b]0;cut\nkept')).toContain('kept')
   expect(toolLine('Bash', { command: 'ls\n-la' })).toBe('› Bash ls -la')
   expect(toolLine('TaskList', {})).toBe('› TaskList')
+  // the length limit must not leave half an emoji
+  expect(/\p{Cs}/u.test(toolLine('Bash', { command: `${'x'.repeat(192)}🎉` }))).toBe(false)
 })

@@ -142,4 +142,5 @@ export function toolLine(tool: string, input: Record<string, unknown>) {
   return clean(`› ${tool}${value === undefined ? '' : ` ${value}`}`)
     .replace(/\s+/g, ' ')
     .slice(0, 200)
+    .replace(/\p{Cs}$/u, '')
 }

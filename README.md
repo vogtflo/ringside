@@ -4,7 +4,7 @@ Watch your Claude Code subagents work, side by side with the main chat.
 
 ringside is a mod for Claude Code. When Claude starts a subagent, a pane opens beside the chat with one live tile for each agent: its name, run time, tool calls and latest text. The main chat stays where it is.
 
-![Four agent windows beside the chat](assets/screenshot.png)
+![Four ringside agent windows](assets/screenshot.png)
 
 ## Install
 
@@ -39,8 +39,10 @@ Each tile has a text field. Click it, or run `/ringside` and press `Tab` until t
 
 - A running agent reads the message at its next step.
 - A finished agent wakes up and answers.
-- The agent receives it as a message from the ringside plugin, not as your own prompt, so it cannot approve permissions that way.
-- The main chat can see in the agent's report that it did something you asked for.
+- The agent sees it as a message from its coordinator (the main chat), not as a prompt from you.
+- The main chat gets a short note with your message, so that it knows why the agent did something extra.
+- While the cursor is in a field, `n`, `p` and `c` type letters. Press `Esc` first to use them as keys.
+- A window with a half-typed message stays where it is until you send it or turn the page.
 
 `●` running, `✓` done, `✗` failed or stopped.
 

@@ -31,6 +31,23 @@ function trim(agents: Agent[]) {
 
 // the page count last drawn, which `next` and `prev` wrap around
 let drawnPages = 1
+let drawnPage = 0
+// Claude Code keeps the cursor by its position among the fields and buttons, so
+// while a field is in use none of them may move, appear or go: they stay as last drawn
+let drawn = { ids: [] as string[], size: 0, hasPager: false, hasClear: false }
+let focused: string | undefined
+let drafted: string | undefined
+
+/** The last drawn order, with newcomers after it. */
+function held(agents: readonly Agent[]) {
+  const at = (a: Agent) => {
+    const i = drawn.ids.indexOf(a.id)
+
+    return i < 0 ? drawn.ids.length : i
+  }
+
+  return [...agents].sort((a, b) => at(a) - at(b))
+}
 
 function patch($: EngineInterface, id: string, change: (a: Agent) => Partial<Agent>) {
   return update($, crew, c =>
@@ -64,10 +81,15 @@ async function start($: EngineInterface, id: string, title: string) {
     return {
       ...c,
       now,
-      // a new batch starts on the first page
-      page: isNewBatch ? 0 : c.page,
+      // a new batch starts on the first page; a woken agent stays where the person is looking
+      page: isNewBatch && !known ? 0 : c.page,
       agents: known
-        ? c.agents.map(a => (a.id === id ? { ...a, status: 'running' as const, endedAt: undefined } : a))
+        ? c.agents.map(a =>
+            // a woken agent counts its time, and takes its place, from now
+            a.id === id && a.status !== 'running'
+              ? { ...a, status: 'running' as const, startedAt: now, endedAt: undefined }
+              : a,
+          )
         : [...(isNewBatch ? trim(c.agents) : c.agents), agent],
     }
   })
@@ -114,6 +136,13 @@ export const register: Register = on => {
     if (e.origin.kind === 'person') await quiet(() => update($, crew, c => ({ ...c, isClosed: true })))
 
     return next(e)
+  })
+
+  on('ui.focus', { requestId: PANE }, async ($, e, next) => {
+    const moved = await next(e)
+    focused = e.element?.startsWith('say:') ? e.element.slice(4) : undefined
+
+    return moved
   })
 
   on('prompt.submit', async ($, e, next) => {
@@ -211,7 +240,11 @@ export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     const id = e.agentId
     if (id === undefined) return next(e)
-    await quiet(() => patch($, id, a => ({ log: push(a, toolLine(String(e.tool), e)) })))
+    // some agents hand their answer back as a tool call: show the answer, not the tool
+    const { message } = e as { message?: unknown }
+    const line =
+      String(e.tool) === 'SubagentHandback' && typeof message === 'string' ? clean(message) : toolLine(String(e.tool), e)
+    await quiet(() => patch($, id, a => ({ log: push(a, line) })))
 
     return next(e)
   })
@@ -238,9 +271,22 @@ export const register: Register = on => {
       return <Text dimColor>No subagents yet. Tiles appear when Claude starts one.</Text>
     }
 
-    const size = isInline ? Math.min(6, height) : capacity(width, height).size
-    const shown = page(order(c.agents, size), size, c.page)
+    if (!e.props.isFocused) focused = undefined
+    const inUse = c.agents.find(a => a.id === (drafted ?? focused))
+    const fits = isInline ? Math.min(6, height) : capacity(width, height).size
+    const size = inUse === undefined || drawn.size === 0 ? fits : drawn.size
+    const ordered = inUse === undefined ? order(c.agents, size) : held(c.agents)
+    const wanted = inUse === undefined ? c.page : Math.floor(ordered.indexOf(inUse) / size)
+    const shown = page(ordered, size, wanted)
+    const hasEnded = c.agents.some(a => a.status !== 'running')
+    drawn = {
+      ids: ordered.map(a => a.id),
+      size,
+      hasPager: inUse === undefined ? shown.pages > 1 : drawn.hasPager,
+      hasClear: inUse === undefined ? hasEnded : drawn.hasClear,
+    }
     drawnPages = shown.pages
+    drawnPage = shown.index
     const failed = c.agents.filter(a => a.status === 'failed').length
     const done = c.agents.length - running(c) - failed
 
@@ -253,7 +299,7 @@ export const register: Register = on => {
               : `${running(c)} running, ${done} done${failed > 0 ? `, ${failed} failed` : ''}`}
           </Text>
         </Box>
-        {shown.pages > 1 && (
+        {drawn.hasPager && (
           <Box flexDirection="row" gap={1}>
             <Button key="prev" plain hotkey="p" onPress={() => turnPage($, -1)}>
               prev
@@ -266,7 +312,7 @@ export const register: Register = on => {
             </Button>
           </Box>
         )}
-        {done + failed > 0 && (
+        {drawn.hasClear && (
           <Button key="clear" plain hotkey="c" onPress={() => clear($)}>
             clear
           </Button>
@@ -286,7 +332,7 @@ export const register: Register = on => {
       const color = a.status === 'running' ? 'warning' : a.status === 'done' ? 'success' : 'error'
 
       return (
-        <Box flexDirection="row" gap={1}>
+        <Box flexDirection="row" flexShrink={0} gap={1}>
           <Text color={color}>{mark}</Text>
           <Box flexGrow={1} flexShrink={1}>
             <Text bold wrap="truncate-end">
@@ -305,6 +351,9 @@ export const register: Register = on => {
         <Box flexDirection="column">
           {header}
           {shown.items.map(head)}
+          <Text dimColor wrap="truncate-end">
+            No windows here: they need full screen (/tui fullscreen).
+          </Text>
         </Box>
       )
     }
@@ -324,7 +373,7 @@ export const register: Register = on => {
                 height={tile.height}
               >
                 {head(tile.item)}
-                <Box flexDirection="column" flexGrow={1}>
+                <Box flexDirection="column" flexGrow={1} flexShrink={1} overflow="hidden">
                   {tail(
                     tile.item.live === '' ? tile.item.log : [...tile.item.log, tile.item.live],
                     Math.max(1, tile.width - 4),
@@ -343,6 +392,9 @@ export const register: Register = on => {
                   key={`say:${tile.item.id}`}
                   placeholder={tile.item.status === 'running' ? '» write to this agent' : '» write to resume'}
                   submitLabel="send"
+                  onInput={text => {
+                    drafted = text === '' ? undefined : tile.item.id
+                  }}
                   onSubmit={text => say($, tile.item.id, text)}
                 />
               </Box>
@@ -356,26 +408,50 @@ export const register: Register = on => {
 
 /** Sends what the person typed in a tile to that agent. */
 async function say($: EngineInterface, id: string, typed: string) {
+  drafted = undefined
   const text = typed.trim()
   if (text === '') return
   const sent = await $.session
     .send({ to: { agentId: id }, text })
     .catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
-  const line = sent.isDelivered ? `» ${oneLine(text)}` : `» not sent: ${oneLine(sent.reason)}`
-  if (!sent.isDelivered) $.ui.toast(`ringside: ${line.slice(2)}`)
-  await patch($, id, a => ({ log: push(a, line) }))
+  if (!sent.isDelivered) $.ui.toast(`ringside: not sent: ${oneLine(sent.reason)}`)
+  // the field is empty by now, so the log keeps what was typed; the short notice stays in view
+  const lines = sent.isDelivered ? [`» ${oneLine(text)}`] : [`» ${oneLine(text)}`, '» not sent']
+  await patch($, id, a => ({ log: [...a.log, ...lines].slice(-LOG_LINES) }))
+  if (sent.isDelivered) await quiet(() => tellMain($, id, text))
+}
+
+/** The main chat does not see the tiles: without this, the agent's answer to them looks unasked. */
+async function tellMain($: EngineInterface, id: string, text: string) {
+  const title = (await read($, crew)).agents.find(a => a.id === id)?.title ?? id
+  await $.session.append({
+    message: {
+      type: 'user',
+      content: [
+        {
+          type: 'text',
+          text: `The person typed this to your subagent "${title}" in its ringside tile: ${JSON.stringify(text)}. If its report mentions it, this is where it came from.`,
+        },
+      ],
+    },
+  })
 }
 
 /** Steps from the page on screen, which may be below the stored one. */
 function turnPage($: EngineInterface, by: number) {
+  // leaving the page is the person's choice: the field and its draft go with it
+  focused = drafted = undefined
+
   return update($, crew, c => {
-    const at = Math.min(c.page, drawnPages - 1)
+    const at = drawnPage
 
     return { ...c, page: (at + by + drawnPages) % drawnPages }
   })
 }
 
 function clear($: EngineInterface) {
+  focused = drafted = undefined
+
   return update($, crew, c => ({
     ...c,
     page: 0,

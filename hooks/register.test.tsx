@@ -96,6 +96,7 @@ test('an inline pane is one line for each agent', async ($, on) => {
   const ui = await $.ui.mount(pane(60, 8, 'inline'))
   expect(await texts(ui)).toContain('solo')
   expect((await ui.findAll({ type: 'Box' })).some((b: any) => b.props.borderStyle)).toBe(false)
+  expect(await texts(ui)).toContain('/tui fullscreen')
   await ui.unmount()
 })
 
@@ -252,7 +253,117 @@ test('text typed in a tile goes to that agent', async ($, on) => {
   expect(JSON.stringify(sent[0])).toContain('a2')
   const screen = await texts(ui)
   expect(screen).toContain('» hurry up')
-  expect(screen).toContain('» not sent: gone')
+  expect(screen).toContain('» lost')
+  expect(screen).toContain('» not sent')
   expect(toasts).toEqual(['ringside: not sent: gone'])
+  await ui.unmount()
+})
+
+test('waking a finished agent keeps the page', async ($, on) => {
+  const list = [{ id: 'a3', status: 'running', description: 'job 3', type: 'x' }]
+  on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
+  engine(on, list)
+  for (let i = 1; i <= 3; i++) await spawn($, `job ${i}`)
+  for (let i = 1; i <= 3; i++) await $.turn.complete({ agentId: `a${i}`, reason: 'answer', answer: '' } as any)
+
+  const ui = await $.ui.mount(pane(40, 13))
+  await ui.press({ key: 'next' })
+  await $.turn.start({ text: '', turnId: 't', agentId: 'a3' } as any)
+  expect(await texts(ui)).toContain('2/2')
+  await ui.unmount()
+})
+
+/** Three agents, one tile to a page: the pane where finishing moves a tile. */
+async function typingSetup($: any, on: any) {
+  const sent: any[] = []
+  engine(on)
+  on('session.send', (_: unknown, e: any) => (sent.push(e), { isDelivered: true }))
+  const moved: string[] = []
+  const notes: any[] = []
+  on('ui.focus', { plugin: '*' }, (_: unknown, e: any) => (moved.push(e.element), {}))
+  on('session.append', (_: unknown, e: any, next: any) => (notes.push(e.message), next(e)))
+  await spawn($, 'alpha')
+  await spawn($, 'beta')
+
+  return { sent, moved, notes, ui: await $.ui.mount(pane(40, 8)) }
+}
+
+const done = ($: any, agentId: string) => $.turn.complete({ agentId, reason: 'answer', answer: '' } as any)
+
+test('a tile with a half-typed message does not move', async ($, on) => {
+  const { sent, ui } = await typingSetup($, on)
+
+  await ui.input({ key: 'say:a1', text: 'hel', kind: 'change' })
+  await done($, 'a1')
+  expect(await texts(ui)).toContain('alpha')
+  await ui.input({ key: 'say:a1', text: 'hello' })
+  expect(sent.length).toBe(1)
+  // sent: the tiles may move again
+  expect(await texts(ui)).toContain('beta')
+  await ui.unmount()
+})
+
+test('turning the page drops the draft and its hold', async ($, on) => {
+  const { ui } = await typingSetup($, on)
+
+  await ui.input({ key: 'say:a1', text: 'hel', kind: 'change' })
+  await ui.press({ key: 'next' })
+  expect(await texts(ui)).toContain('beta')
+  await ui.unmount()
+})
+
+test('a woken agent counts its time from the wake', async ($, on) => {
+  const clock = mock.clock(on)
+  const list = [{ id: 'a1', status: 'running', description: 'job', type: 'x' }] as any
+  on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
+  on('agent.list', () => ({ value: list }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.turn.start({ text: '', turnId: 't', agentId: 'a1' } as any)
+  await done($, 'a1')
+  await clock.advance(60_000)
+  await $.turn.start({ text: '', turnId: 'u', agentId: 'a1' } as any)
+
+  const ui = await $.ui.mount(pane())
+  expect(await texts(ui)).toContain('0:00')
+  await ui.unmount()
+})
+
+test('the fields and buttons stay as they are while one is in use', async ($, on) => {
+  const { ui } = await typingSetup($, on)
+  await ui.unmount()
+  const held = pane(40, 8)
+  const focused = await $.ui.mount({ ...held, props: { ...held.props, isFocused: true } })
+  const controls = async () =>
+    [...(await focused.findAll({ type: 'Button' })), ...(await focused.findAll({ type: 'Input' }))].map((x: any) => x.key)
+
+  await $.ui.focus({ plugin: 'ringside', requestId: 'ringside', component: 'Pane', element: 'say:a1' } as any)
+  const before = await controls()
+  await done($, 'a1')
+  await spawn($, 'gamma')
+  expect(await controls()).toEqual(before)
+  await focused.unmount()
+})
+
+test('the main chat learns what was sent from a tile', async ($, on) => {
+  const { notes, ui } = await typingSetup($, on)
+
+  await ui.input({ key: 'say:a1', text: 'also say BANANA' })
+  expect(JSON.stringify(notes)).toContain('alpha')
+  expect(JSON.stringify(notes)).toContain('also say BANANA')
+  await ui.unmount()
+})
+
+test('an answer handed back through a tool shows as text', async ($, on) => {
+  engine(on)
+  await spawn($, 'solo')
+  await $.tool.call({ tool: 'SubagentHandback', message: 'the answer is 42', agentId: 'a1' } as any)
+
+  const ui = await $.ui.mount(pane())
+  const screen = await texts(ui)
+  expect(screen).toContain('the answer is 42')
+  expect(screen.includes('SubagentHandback')).toBe(false)
   await ui.unmount()
 })
