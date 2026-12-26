@@ -48,7 +48,7 @@ Each window has a text field. Click it, or run `/ringside` and press `Tab` until
 - The agent sees it as a message from its coordinator (the main chat), not as a prompt from you. To write to it as yourself, click the window's title and type in the main prompt.
 - The main chat gets a short note with your message, so that it knows why the agent did something extra.
 - While the cursor is in a field, `n`, `p` and `c` type letters. Press `Esc` first to use them as keys.
-- While the cursor is in a field, the windows do not move. A half-typed message keeps its window after you leave the pane.
+- While the cursor is in a field, the windows do not move. The header counts agents that started since then; press `Esc` to see them. A half-typed message keeps its window after you leave the pane.
 - A finished agent shown as one line has no field. Click its title to write to it.
 
 `●` running, `✓` done, `✗` failed or stopped, `▶` shown in the main view. A finished agent's name stays blue until you have looked.

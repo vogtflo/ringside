@@ -1,25 +1,30 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Agent, Crew, Status } from '../types'
-import { arrange, clean, cut, display, elapsed, grid, page, span, toolLine } from './layout'
+import type { Agent, Crew, Mark, Status } from '../types'
+import { clean, cut, display, elapsed, grid, keep, lineOf, plan, span, toolLine } from './layout'
+import type { Drawn } from './layout'
 
 const PANE = 'ringside'
 const LOG_LINES = 100
 const LOG_CHARS = 20000
 const LIVE_CHARS = 8000
 const ENDED_LOG_LINES = 40
-const ANSWER_CHARS = 8000
-const MAX_ENDED = 50
+const ENDED_LOG_CHARS = 5000
+const ANSWER_CHARS = 20000
+// the state is rewritten each second while an agent runs, so finished agents are kept few
+const MAX_ENDED = 20
 const FLUSH_MS = 250
 const EMPTY: Crew = { agents: [], page: 0, now: 0, isClosed: false }
-const crew = atom({ plugin: 'ringside', key: 'crew' } as const, EMPTY, { shape: 'crew-3' })
+const crew = atom({ plugin: 'ringside', key: 'crew' } as const, EMPTY, { shape: 'crew-4' })
 
 // bookkeeping must never break the agent's own work
 const quiet = (work: () => Promise<unknown>) => work().then(() => {}, () => {})
 
 const running = (c: Crew) => c.agents.filter(a => a.status === 'running').length
 const oneLine = (text: string) => clean(text).replace(/\s+/g, ' ').trim()
+// compared without spaces: the streamed blocks and the answer are joined differently
+const bare = (text: string) => text.replace(/\s+/g, '')
 
 /** Drops the oldest finished agents. Only between batches: it moves tiles. */
 function trim(agents: Agent[]) {
@@ -31,14 +36,14 @@ function trim(agents: Agent[]) {
   return agents.filter(a => !dropped.has(a))
 }
 
-// Claude Code keeps the cursor by its position among the fields and buttons, so
-// while a field is in use none of them may move, appear or go: they stay as last drawn
-let drawn = { tiles: [] as string[], lines: [] as string[], index: 0, pages: 1, slots: 0, hasClear: false }
+let drawn: Drawn = { tiles: [], lines: [], index: 0, pages: 1, slots: 0, hasClear: false, known: [] }
 let focused: string | undefined
 let drafted: string | undefined
 // where each window was last drawn, in pane cells, for the mouse wheel
-let regions: { id: string; x: number; y: number; width: number; height: number; start: number; rest: number; max: number }[] =
-  []
+type Region = { id: string; x: number; y: number; width: number; height: number; start: number; rest: number; max: number; marks: Mark[] }
+let regions: Region[] = []
+// the text each agent's last step streamed into its log, until its turn ends
+const streamed = new Map<string, string>()
 
 function patch($: EngineInterface, id: string, change: (a: Agent) => Partial<Agent>) {
   return update($, crew, c =>
@@ -48,14 +53,7 @@ function patch($: EngineInterface, id: string, change: (a: Agent) => Partial<Age
   )
 }
 
-/** The newest entries that fit the limits, to scroll back through. */
-function push(a: Agent, ...lines: string[]) {
-  const log = [...a.log, ...lines].slice(-LOG_LINES)
-  let chars = log.reduce((sum, line) => sum + line.length, 0)
-  while (chars > LOG_CHARS && log.length > 1) chars -= log.shift()!.length
-
-  return log
-}
+const push = (a: Agent, ...lines: string[]) => keep([...a.log, ...lines], a.dropped ?? 0, LOG_LINES, LOG_CHARS)
 
 async function end($: EngineInterface, id: string, status: Status, now: number) {
   await patch($, id, a => ({
@@ -64,7 +62,7 @@ async function end($: EngineInterface, id: string, status: Status, now: number) 
     top: undefined,
     live: '',
     isSeen: false,
-    log: (a.live === '' ? a.log : push(a, a.live)).slice(-ENDED_LOG_LINES),
+    ...keep(a.live === '' ? a.log : [...a.log, a.live], a.dropped ?? 0, ENDED_LOG_LINES, ENDED_LOG_CHARS),
   }))
   if (running(await read($, crew)) === 0) $.ui.status(undefined)
 }
@@ -90,7 +88,8 @@ async function start($: EngineInterface, id: string, title: string) {
               ? { ...a, status: 'running' as const, startedAt: now, endedAt: undefined, answer: undefined, top: undefined }
               : a,
           )
-        : [...(isNewBatch ? trim(c.agents) : c.agents), agent],
+        : // trimming moves windows, so not while a field is in use
+          [...(isNewBatch && (drafted ?? focused) === undefined ? trim(c.agents) : c.agents), agent],
     }
   })
   // a pane the person closed stays closed until their next prompt
@@ -160,7 +159,7 @@ export const register: Register = on => {
     if (region === undefined) return next(e)
     const start = Math.min(region.max, Math.max(0, region.start + e.by))
     region.start = start
-    await quiet(() => patch($, region.id, () => ({ top: start === region.rest ? undefined : start })))
+    await quiet(() => patch($, region.id, () => ({ top: start === region.rest ? undefined : region.marks[start] })))
 
     return {}
   })
@@ -254,7 +253,10 @@ export const register: Register = on => {
       }
       step = await stream.next()
     }
-    if (text !== '') await quiet(() => patch($, id, a => ({ live: '', log: push(a, clean(text)) })))
+    if (text !== '') {
+      streamed.set(id, clean(text))
+      await quiet(() => patch($, id, a => ({ live: '', ...push(a, clean(text)) })))
+    }
 
     return step.value
   })
@@ -264,7 +266,7 @@ export const register: Register = on => {
     if (id === undefined) return next(e)
     // the handed-back report is the answer, which the end of the turn brings
     if (String(e.tool) !== 'SubagentHandback') {
-      await quiet(() => patch($, id, a => ({ log: push(a, toolLine(String(e.tool), e)) })))
+      await quiet(() => patch($, id, a => push(a, toolLine(String(e.tool), e))))
     }
 
     return next(e)
@@ -275,9 +277,19 @@ export const register: Register = on => {
     if (id !== undefined) {
       await quiet(async () => {
         await end($, id, e.reason === 'answer' ? 'done' : 'failed', await $.clock.now())
-        const answer = clean(e.answer ?? '').slice(0, ANSWER_CHARS)
+        const full = clean(e.answer ?? '')
+        const answer =
+          full.length > ANSWER_CHARS ? `${full.slice(0, ANSWER_CHARS)}\n… cut here: click the title for all` : full
+        const text = streamed.get(id)
+        streamed.delete(id)
+        if (answer === '') return
         // logged too: a report after a typed message must count as newer than the message
-        if (answer !== '') await patch($, id, a => ({ answer, log: a.log.at(-1) === answer ? a.log : push(a, answer) }))
+        await patch($, id, a => {
+          // the streamed text of the report, joined another way or cut at the front, gives way to it
+          const isStreamed = text !== undefined && a.log.at(-1) === text && bare(full).endsWith(bare(text))
+
+          return { answer, ...push(isStreamed ? { ...a, log: a.log.slice(0, -1) } : a, answer) }
+        })
       })
     }
 
@@ -299,22 +311,16 @@ export const register: Register = on => {
     if (isInline) focused = drafted = undefined
     const byId = (id: string) => c.agents.find(a => a.id === id)
     const found = (ids: string[]) => ids.flatMap(id => byId(id) ?? [])
-    const inUse = drafted ?? focused
-    // only a pane with the keyboard has a cursor to protect; a draft left behind keeps just its window
-    const isHeld =
-      e.props.isFocused && inUse !== undefined && byId(inUse) !== undefined && [...drawn.tiles, ...drawn.lines].includes(inUse)
-    const rowsOnly = () => {
-      const shown = page(c.agents, Math.max(1, Math.min(6, height - 1)), c.page)
-
-      return { tiles: shown.items, lines: [] as Agent[], index: shown.index, pages: shown.pages, slots: 0 }
-    }
-    const view = isHeld
-      ? { ...drawn, tiles: found(drawn.tiles), lines: found(drawn.lines) }
-      : {
-          ...(isInline ? rowsOnly() : arrange(c.agents, width, height, c.page, drafted)),
-          hasClear: c.agents.some(a => a.status !== 'running'),
-        }
-    drawn = { ...view, tiles: view.tiles.map(a => a.id), lines: view.lines.map(a => a.id) }
+    drawn = plan(
+      c.agents,
+      { width, height, isInline, isFocused: e.props.isFocused },
+      c.page,
+      { inUse: drafted ?? focused, drafted },
+      drawn,
+    )
+    const view = { ...drawn, tiles: found(drawn.tiles), lines: found(drawn.lines) }
+    // agents that started while the windows were held still
+    const waiting = c.agents.filter(a => !view.known.includes(a.id)).length
     regions = []
 
     const failed = c.agents.filter(a => a.status === 'failed').length
@@ -338,7 +344,7 @@ export const register: Register = on => {
           </Text>
         </Box>
         {view.pages > 1 && (
-          <Box flexDirection="row" gap={1}>
+          <Box flexDirection="row" flexShrink={0} gap={1}>
             <Button key="prev" plain hotkey="p" onPress={() => turnPage($, -1)}>
               prev
             </Button>
@@ -351,11 +357,20 @@ export const register: Register = on => {
           </Box>
         )}
         {view.hasClear && (
-          <Button key="clear" plain hotkey="c" onPress={() => clear($)}>
-            clear
-          </Button>
+          <Box flexShrink={0}>
+            <Button key="clear" plain hotkey="c" onPress={() => clear($)}>
+              clear
+            </Button>
+          </Box>
         )}
-        {width >= 72 && !isInline && (view.pages > 1 || view.hasClear) && (
+        {waiting > 0 && (
+          <Box flexShrink={1}>
+            <Text color="suggestion" wrap="truncate-end">
+              {waiting} new: esc
+            </Text>
+          </Box>
+        )}
+        {waiting === 0 && width >= 72 && !isInline && (view.pages > 1 || view.hasClear) && (
           <Box flexShrink={1}>
             <Text dimColor wrap="truncate-end">
               {e.props.isFocused ? 'esc: back' : '/ringside for keys'}
@@ -386,18 +401,30 @@ export const register: Register = on => {
       // a finished agent's report reads from its start, everything else from its newest line
       const isReport = a.status !== 'running' && a.answer !== undefined && !a.log.at(-1)?.startsWith('»')
       const entries = a.live === '' ? a.log : [...a.log, a.live]
-      const marked = entries.flatMap(entry =>
-        display([entry], columns).map(text => ({
-          text,
-          color: entry.startsWith('»') ? ('suggestion' as const) : undefined,
-          isDim: entry.startsWith('›'),
-        })),
-      )
+      const marked = entries.flatMap((entry, i) => {
+        // counted without spaces, a place in an entry is the same at every width
+        let chars = 0
+
+        return display([entry], columns).map(text => {
+          const at = { entry: (a.dropped ?? 0) + i, chars }
+          chars += bare(text).length
+
+          return {
+            text,
+            color: entry.startsWith('»') ? ('suggestion' as const) : undefined,
+            isDim: entry.startsWith('›'),
+            at,
+          }
+        })
+      })
+      const marks = marked.map(line => line.at)
       const report = isReport ? display([a.answer!], columns).length : 0
-      const at = span(marked.length, rows, a.top, isReport ? Math.max(0, marked.length - report) : undefined)
+      const top = a.top === undefined ? undefined : lineOf(marks, a.top)
+      const at = span(marked.length, rows, top, isReport ? Math.max(0, marked.length - report) : undefined)
 
       return {
         ...at,
+        marks,
         lines: marked.slice(at.start, at.start + rows),
         above: at.start,
         below: Math.max(0, marked.length - at.start - rows),
@@ -408,7 +435,8 @@ export const register: Register = on => {
       // two borders, the title and the field
       const room = Math.max(0, rows - 4)
       const shown = body(a, Math.max(1, columns - 4), room)
-      regions.push({ id: a.id, x, y, width: columns, height: rows, start: shown.start, rest: shown.rest, max: shown.max })
+      const { start, rest, max, marks } = shown
+      regions.push({ id: a.id, x, y, width: columns, height: rows, start, rest, max, marks })
       const more = `${shown.above > 0 ? `↑${shown.above} ` : ''}${shown.below > 0 ? `↓${shown.below} ` : ''}`
 
       return (
@@ -535,7 +563,7 @@ async function say($: EngineInterface, id: string, typed: string) {
   if (!sent.isDelivered) $.ui.toast(`ringside: not sent: ${oneLine(sent.reason)}`)
   // the field is empty by now, so the log keeps what was typed; the short notice stays in view
   const lines = sent.isDelivered ? [`» ${oneLine(text)}`] : [`» ${oneLine(text)}`, '» not sent']
-  await patch($, id, a => ({ log: push(a, ...lines), top: undefined }))
+  await patch($, id, a => ({ ...push(a, ...lines), top: undefined }))
   if (sent.isDelivered) await quiet(() => tellMain($, id, text))
 }
 

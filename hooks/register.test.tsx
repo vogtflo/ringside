@@ -440,3 +440,139 @@ test('the wheel over a window scrolls that window alone', async ($, on) => {
   expect(moved).toBe(1)
   await ui.unmount()
 })
+
+const wheelAt = ($: any, by: number, pointer?: { column: number; row: number }) =>
+  $.ui.scroll({ component: 'Pane', requestId: 'ringside', offset: 0, by, bodyRows: 24, contentRows: 24, origin: { kind: 'person' }, ...(pointer && { pointer }) })
+const calls = async ($: any, id: string, from: number, to: number) => {
+  for (let i = from; i <= to; i++) await $.tool.call({ tool: 'Bash', command: `${id}-${i}.`, agentId: id } as any)
+}
+
+test('the wheel finds the window in a second column and row, and keys move the one in use', async ($, on) => {
+  engine(on)
+  on('ui.scroll', () => ({}))
+  on('ui.focus', { plugin: '*' }, (_: unknown) => ({}))
+  for (const name of ['one', 'two', 'three', 'four']) await spawn($, name)
+  for (const id of ['a1', 'a2', 'a4']) await calls($, id, 1, 30)
+  const base = pane(80, 24)
+  const ui = await $.ui.mount({ ...base, props: { ...base.props, isFocused: true } })
+  await wheelAt($, -100, { column: 60, row: 3 })
+  expect(await texts(ui)).toContain('a2-1.')
+  expect((await texts(ui)).includes('a4-1.')).toBe(false)
+  await wheelAt($, -100, { column: 60, row: 15 })
+  expect(await texts(ui)).toContain('a4-1.')
+  await $.ui.focus({ plugin: 'ringside', requestId: 'ringside', component: 'Pane', element: 'say:a1' } as any)
+  await wheelAt($, -100)
+  expect(await texts(ui)).toContain('a1-1.')
+  await ui.unmount()
+})
+
+test('a scrolled window stays put while old entries are dropped', async ($, on) => {
+  engine(on)
+  on('ui.scroll', () => ({}))
+  await spawn($, 'busy')
+  await calls($, 'a1', 1, 100)
+  const ui = await $.ui.mount(pane(60, 14))
+  await wheelAt($, -40, { column: 5, row: 3 })
+  const first = async () => (await texts(ui)).split('\n').find((l: string) => l.startsWith('› Bash a1-'))
+  const before = await first()
+  await calls($, 'a1', 101, 110)
+  expect(await first()).toBe(before)
+  await ui.unmount()
+})
+
+test('a streamed report of two blocks is stored once', async ($, on) => {
+  engine(on)
+  on('ui.scroll', () => ({}))
+  on('turn.step', async function* (_: unknown, e: any) {
+    yield { kind: 'text', index: 0, text: 'REPORT one' } as any
+    yield { kind: 'text', index: 1, text: 'REPORT two' } as any
+    return { turnId: e.turnId, index: e.index, toolUses: [], stopReason: 'end_turn', answer: '', usage: null }
+  } as any)
+  await spawn($, 'x')
+  const step = $.turn.step({ turnId: 't', index: 0, model: 'haiku', messageCount: 1, agentId: 'a1' } as any)
+  while (!(await step.next()).done);
+  await $.turn.complete({ agentId: 'a1', reason: 'answer', answer: 'REPORT one\n\nREPORT two' } as any)
+  const ui = await $.ui.mount(pane(60, 30))
+  expect((await texts(ui)).split('\n').filter((l: string) => l === 'REPORT one').length).toBe(1)
+  expect((await texts(ui)).includes('↑')).toBe(false)
+  await ui.unmount()
+})
+
+test('the header counts agents that wait for the cursor to leave, and a failed send shows', async ($, on) => {
+  engine(on)
+  on('ui.focus', { plugin: '*' }, (_: unknown) => ({}))
+  on('session.send', () => {
+    throw new Error('gone')
+  })
+  await spawn($, 'alpha')
+  await spawn($, 'beta')
+  const base = pane(40, 8)
+  const held = await $.ui.mount({ ...base, props: { ...base.props, isFocused: true } })
+  await $.ui.focus({ plugin: 'ringside', requestId: 'ringside', component: 'Pane', element: 'say:a1' } as any)
+  await held.input({ key: 'say:a1', text: 'go', kind: 'change' })
+  await spawn($, 'gamma')
+  expect(await texts(held)).toContain('new: esc')
+  await held.input({ key: 'say:a1', text: 'go' })
+  expect(await texts(held)).toContain('not sent')
+  await held.unmount()
+})
+
+const words = (n: number) => Array.from({ length: n }, (_, i) => `w${String(i).padStart(4, '0')}`).join(' ')
+const report = async ($: any, on: any, ...answers: string[]) => {
+  engine(on)
+  on('ui.scroll', () => ({}))
+  on('turn.step', async function* (_: unknown, e: any) {
+    yield { kind: 'text', index: 0, text: answers[0] } as any
+    return { turnId: e.turnId, index: e.index, toolUses: [], stopReason: 'end_turn', answer: '', usage: null }
+  } as any)
+  await spawn($, 'x')
+  await calls($, 'a1', 1, 3)
+  const step = $.turn.step({ turnId: 't', index: 0, model: 'haiku', messageCount: 1, agentId: 'a1' } as any)
+  while (!(await step.next()).done);
+  for (const answer of answers) await $.turn.complete({ agentId: 'a1', reason: 'answer', answer } as any)
+}
+const shown = async (ui: any) => (await texts(ui)) as string
+
+test('a long report keeps its end and the tool calls before it', async ($, on) => {
+  await report($, on, words(1999))
+  const ui = await $.ui.mount(pane(60, 30))
+  await wheelAt($, -9999, { column: 5, row: 3 })
+  expect(await shown(ui)).toContain('a1-1.')
+  await wheelAt($, 9999, { column: 5, row: 3 })
+  expect(await shown(ui)).toContain('w1998')
+  await ui.unmount()
+})
+
+test('a later report does not remove an earlier one that ends it', async ($, on) => {
+  await report($, on, 'Done.', 'Second job. Done.')
+  const ui = await $.ui.mount(pane(60, 30))
+  await wheelAt($, -9999, { column: 5, row: 3 })
+  expect((await shown(ui)).split('\n')).toContain('Done.')
+  expect(await shown(ui)).toContain('a1-3.')
+  await ui.unmount()
+})
+
+test('a scrolled window shows the same words at another width', async ($, on) => {
+  await report($, on, words(600))
+  const narrow = await $.ui.mount(pane(40, 14))
+  await wheelAt($, 40, { column: 5, row: 3 })
+  const word = (await shown(narrow)).match(/w\d{4}/)![0]
+  await narrow.unmount()
+  const wide = await $.ui.mount(pane(80, 14))
+  const seen = (await shown(wide)).match(/w\d{4}/g)!
+  expect(Math.abs(Number(seen[0]!.slice(1)) - Number(word.slice(1))) < 15).toBe(true)
+  await wide.unmount()
+})
+
+test('a new batch trims no agent while a field is in use', async ($, on) => {
+  engine(on)
+  on('ui.focus', { plugin: '*' }, (_: unknown) => ({}))
+  for (let i = 1; i <= 21; i++) await spawn($, `n${i}`)
+  for (let i = 1; i <= 21; i++) await done($, `a${i}`)
+  const base = pane(200, 60)
+  const ui = await $.ui.mount({ ...base, props: { ...base.props, isFocused: true } })
+  await ui.input({ key: 'say:a1', text: 'go', kind: 'change' })
+  await spawn($, 'late')
+  expect((await ui.findAll({ type: 'Input' })).length).toBe(21)
+  await ui.unmount()
+})

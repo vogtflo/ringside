@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { arrange, capacity, clean, display, grid, page, span, toolLine } from './layout'
+import { arrange, capacity, clean, display, grid, keep, lineOf, page, plan, span, toolLine } from './layout'
 import type { Agent } from '../types'
 
 const agent = (id: string, status: Agent['status'], endedAt?: number): Agent => ({
@@ -101,4 +101,27 @@ test('a pinned agent keeps a window on the page shown', async () => {
   const out = arrange(all, 40, 7, 1, 'a')
 
   expect([out.index, out.tiles.map(a => a.id)]).toEqual([0, ['a']])
+})
+
+test('dropping old entries is counted, and a mark stays on its line', async () => {
+  expect(keep(['a', 'b', 'c'], 2, 2, 100)).toEqual({ log: ['b', 'c'], dropped: 3 })
+  // the newest entry, a report, does not push the history out
+  expect(keep(['a', 'long report'], 0, 9, 3).log).toEqual(['a', 'long report'])
+  expect(keep(['aaaa', 'bbbb', 'cc'], 0, 9, 6)).toEqual({ log: ['bbbb', 'cc'], dropped: 1 })
+  expect(keep(['too long to fit'], 0, 9, 3).log).toEqual(['too long to fit'])
+  const marks = [{ entry: 3, chars: 0 }, { entry: 3, chars: 30 }, { entry: 4, chars: 0 }]
+  expect(lineOf(marks, { entry: 3, chars: 30 })).toBe(1)
+  expect(lineOf(marks, { entry: 1, chars: 5 })).toBe(0)
+  // past the last line start of that entry: the next entry is the nearest line
+  expect(lineOf(marks, { entry: 3, chars: 70 })).toBe(2)
+})
+
+test('windows stay while a field is in use, and draw anew after', async () => {
+  const agent = (id: string) => ({ id, title: id, status: 'running' as const, startedAt: 0, log: [], live: '' })
+  const pane = { width: 40, height: 8, isInline: false, isFocused: true }
+  const none = { tiles: [], lines: [], index: 0, pages: 1, slots: 0, hasClear: false, known: [] }
+  const first = plan([agent('a')], pane, 0, {}, none)
+  const held = plan([agent('a'), agent('b')], pane, 0, { inUse: 'a' }, first)
+  expect([held.tiles, held.known]).toEqual([['a'], ['a']])
+  expect(plan([agent('a'), agent('b')], { ...pane, isFocused: false }, 0, { inUse: 'a' }, held).known).toEqual(['a', 'b'])
 })

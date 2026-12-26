@@ -1,4 +1,4 @@
-import type { Agent } from '../types'
+import type { Agent, Mark } from '../types'
 
 const MIN_WIDTH = 34
 const MIN_HEIGHT = 6
@@ -83,7 +83,8 @@ export function clean(text: string) {
 // terminal cells of one character: East Asian wide and emoji take two
 const WIDE =
   /[\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}]|\p{Emoji_Presentation}/u
-const cells = (char: string) => (/\p{Mn}|\p{Me}/u.test(char) ? 0 : WIDE.test(char) ? 2 : 1)
+// the first test spares Latin text the pattern checks, which made redraws slow
+const cells = (char: string) => (char < '\u0300' ? 1 : /\p{Mn}|\p{Me}/u.test(char) ? 0 : WIDE.test(char) ? 2 : 1)
 
 function wrap(line: string, width: number) {
   const out: string[] = []
@@ -126,6 +127,62 @@ export function span(total: number, rows: number, top: number | undefined, ancho
   const max = Math.max(end, rest)
 
   return { rest, max, start: Math.min(max, Math.max(0, top ?? rest)) }
+}
+
+/** The line a mark points at: 0 when its entry is gone. */
+export function lineOf(marks: readonly Mark[], mark: Mark) {
+  const at = marks.findIndex(m => m.entry > mark.entry || (m.entry === mark.entry && m.chars >= mark.chars))
+
+  return at < 0 ? marks.length : at
+}
+
+/** The newest entries within both limits, and how many were ever dropped. The newest is not counted in `chars`. */
+export function keep(log: readonly string[], dropped: number, entries: number, chars: number) {
+  let from = Math.max(0, log.length - entries)
+  let total = log.slice(from, -1).reduce((sum, line) => sum + line.length, 0)
+  while (total > chars && from < log.length - 1) total -= log[from++]!.length
+
+  return { log: log.slice(from), dropped: dropped + from }
+}
+
+/** What is on screen, by agent id. `known` are the agents there were when it was chosen. */
+export type Drawn = {
+  tiles: string[]
+  lines: string[]
+  index: number
+  pages: number
+  slots: number
+  hasClear: boolean
+  known: string[]
+}
+
+/**
+ * Chooses the windows and lines. Claude Code keeps the cursor by its position among
+ * the fields and buttons, so while one is in use they stay as last drawn.
+ */
+export function plan(
+  agents: readonly Agent[],
+  pane: { width: number; height: number; isInline: boolean; isFocused: boolean },
+  wanted: number,
+  use: { inUse?: string; drafted?: string },
+  last: Drawn,
+): Drawn {
+  const there = new Set(agents.map(a => a.id))
+  const onScreen = [...last.tiles, ...last.lines]
+  // only a pane with the keyboard has a cursor to protect; a draft left behind keeps just its window
+  if (pane.isFocused && use.inUse !== undefined && there.has(use.inUse) && onScreen.includes(use.inUse)) {
+    return { ...last, tiles: last.tiles.filter(id => there.has(id)), lines: last.lines.filter(id => there.has(id)) }
+  }
+  const rest = { hasClear: agents.some(a => a.status !== 'running'), known: [...there] }
+  const ids = (list: readonly Agent[]) => list.map(a => a.id)
+  if (pane.isInline) {
+    const shown = page(agents, Math.max(1, Math.min(6, pane.height - 1)), wanted)
+
+    return { ...rest, tiles: ids(shown.items), lines: [], index: shown.index, pages: shown.pages, slots: 0 }
+  }
+  const view = arrange(agents, pane.width, pane.height, wanted, use.drafted)
+
+  return { ...rest, ...view, tiles: ids(view.tiles), lines: ids(view.lines) }
 }
 
 /** The text cut to `width` cells. */
