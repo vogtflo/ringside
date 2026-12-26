@@ -96,7 +96,7 @@ test('an inline pane is one line for each agent', async ($, on) => {
   const ui = await $.ui.mount(pane(60, 8, 'inline'))
   expect(await texts(ui)).toContain('solo')
   expect((await ui.findAll({ type: 'Box' })).some((b: any) => b.props.borderStyle)).toBe(false)
-  expect(await texts(ui)).toContain('/tui fullscreen')
+  expect(await texts(ui)).toContain('use full screen')
   await ui.unmount()
 })
 
