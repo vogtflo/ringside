@@ -380,3 +380,38 @@ test('pressing a title shows that agent in the main view', async ($, on) => {
   expect(views).toEqual(['a1'])
   await ui.unmount()
 })
+
+test('the report shows after a message was typed to the agent', async ($, on) => {
+  const { ui } = await typingSetup($, on)
+
+  await ui.input({ key: 'say:a1', text: 'also say BANANA' })
+  await $.turn.complete({ agentId: 'a1', reason: 'answer', answer: 'slept, BANANA' } as any)
+  await ui.unmount()
+
+  const wide = await $.ui.mount(pane())
+  expect(await texts(wide)).toContain('slept, BANANA')
+  await wide.unmount()
+})
+
+test('a draft left behind does not hide new agents', async ($, on) => {
+  const { ui } = await typingSetup($, on)
+
+  await ui.input({ key: 'say:a1', text: 'hel', kind: 'change' })
+  await spawn($, 'gamma')
+  // the pane does not have the keyboard: the pager counts all three, the draft keeps its window
+  const screen = await texts(ui)
+  expect(screen).toContain('1/3')
+  expect(screen).toContain('alpha')
+  await ui.unmount()
+})
+
+test('the one-line view pages past six agents', async ($, on) => {
+  engine(on)
+  for (let i = 1; i <= 8; i++) await spawn($, `job ${i}`)
+
+  const ui = await $.ui.mount(pane(170, 13, 'inline'))
+  expect(await texts(ui)).toContain('1/2')
+  await ui.press({ key: 'next' })
+  expect(await texts(ui)).toContain('2/2')
+  await ui.unmount()
+})

@@ -91,3 +91,16 @@ test('control characters and escapes never reach the screen', async () => {
   // the length limit must not leave half an emoji
   expect(/\p{Cs}/u.test(toolLine('Bash', { command: `${'x'.repeat(192)}🎉` }))).toBe(false)
 })
+
+test('a woken agent queues behind the running ones', async () => {
+  const at = (id: string, startedAt: number): Agent => ({ ...agent(id, 'running'), startedAt })
+
+  expect(arrange([at('a', 9), at('b', 1), at('c', 2)], 40, 14, 0).tiles.map(a => a.id)).toEqual(['b', 'c'])
+})
+
+test('a pinned agent keeps a window on the page shown', async () => {
+  const all = [agent('a', 'done', 1), agent('b', 'running'), agent('c', 'running')]
+  const out = arrange(all, 40, 7, 1, 'a')
+
+  expect([out.index, out.tiles.map(a => a.id)]).toEqual([0, ['a']])
+})

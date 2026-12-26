@@ -22,22 +22,27 @@ export function page<T>(items: readonly T[], size: number, wanted: number) {
 /**
  * What goes on the wanted page. All agents get a window while they fit. Else the
  * running ones keep windows and the finished ones become lines, newest first.
+ * A pinned agent, one with a draft, keeps a window and picks the page.
  */
-export function arrange(agents: readonly Agent[], width: number, height: number, wanted: number) {
+export function arrange(agents: readonly Agent[], width: number, height: number, wanted: number, pinned?: string) {
   const all = capacity(width, height).size
   if (agents.length <= all) return { tiles: [...agents], lines: [] as Agent[], index: 0, pages: 1, slots: agents.length }
-  const running = agents.filter(a => a.status === 'running')
-  const ended = agents.filter(a => a.status !== 'running').sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))
+  const windowed = (a: Agent) => a.status === 'running' || a.id === pinned
+  // oldest start first: a woken agent queues behind the ones already running
+  const running = agents.filter(windowed).sort((a, b) => a.startedAt - b.startedAt)
+  const ended = agents.filter(a => !windowed(a)).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))
   const rows = running.length === 0 ? height : Math.min(ended.length, Math.max(1, Math.floor(height / 3)))
   const size = capacity(width, height - rows).size
-  const tiles = page(running, size, wanted)
-  const lines = page(ended, Math.max(1, rows), wanted)
+  const at = running.findIndex(a => a.id === pinned)
+  const target = at < 0 ? wanted : Math.floor(at / size)
+  const tiles = page(running, size, target)
+  const lines = page(ended, Math.max(1, rows), target)
   const pages = Math.max(tiles.pages, lines.pages)
 
   return {
     tiles: tiles.items,
     lines: lines.items,
-    index: Math.min(Math.max(0, wanted), pages - 1),
+    index: Math.min(Math.max(0, target), pages - 1),
     pages,
     // a later page keeps the grid of the first
     slots: Math.min(size, running.length),

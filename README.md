@@ -39,23 +39,6 @@ With the keyboard in the pane: `n` next page, `p` previous page, `c` clear, `Esc
 
 ## Write to a subagent
 
-Each tile has a text field. Click it, or run `/ringside` and press `Tab` until the cursor is in it. Type and press `Enter`.
-
-- A running agent reads the message at its next step.
-- A finished agent wakes up and answers.
-- The agent sees it as a message from its coordinator (the main chat), not as a prompt from you. To write to it as yourself, click the window's title and type in the main prompt.
-- The main chat gets a short note with your message, so that it knows why the agent did something extra.
-- While the cursor is in a field, `n`, `p` and `c` type letters. Press `Esc` first to use them as keys.
-- A window with a half-typed message stays where it is until you send it or turn the page.
-
-`●` running, `✓` done, `✗` failed or stopped, `▶` shown in the main view. A finished agent's name stays blue until you have looked.
-
-A pane you close stays closed until your next prompt.
-
-ringside cannot mark an agent that waits for your permission: Claude Code does not let a mod watch those questions. The question itself appears in the chat as usual.
-
-## Write to a subagent
-
 Each window has a text field. Click it, or run `/ringside` and press `Tab` until the cursor is in it. Type and press `Enter`.
 
 - A running agent reads the message at its next step.
@@ -63,7 +46,14 @@ Each window has a text field. Click it, or run `/ringside` and press `Tab` until
 - The agent sees it as a message from its coordinator (the main chat), not as a prompt from you. To write to it as yourself, click the window's title and type in the main prompt.
 - The main chat gets a short note with your message, so that it knows why the agent did something extra.
 - While the cursor is in a field, `n`, `p` and `c` type letters. Press `Esc` first to use them as keys.
-- While the cursor is in a field, the windows do not move.
+- While the cursor is in a field, the windows do not move. A half-typed message keeps its window after you leave the pane.
+- A finished agent shown as one line has no field. Click its title to write to it.
+
+`●` running, `✓` done, `✗` failed or stopped, `▶` shown in the main view. A finished agent's name stays blue until you have looked.
+
+A pane you close stays closed until your next prompt.
+
+ringside cannot mark an agent that waits for your permission: Claude Code does not let a mod watch those questions. The question itself appears in the chat as usual.
 
 ## Requirements and limits
 

@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Agent, Crew, Status } from '../types'
-import { arrange, clean, cut, elapsed, grid, head, size, tail, toolLine } from './layout'
+import { arrange, clean, cut, elapsed, grid, head, page, size, tail, toolLine } from './layout'
 
 const PANE = 'ringside'
 const LOG_LINES = 40
@@ -122,6 +122,7 @@ export const register: Register = on => {
   })
 
   on('ui.close', { id: PANE }, async ($, e, next) => {
+    focused = drafted = undefined
     if (e.origin.kind === 'person') await quiet(() => update($, crew, c => ({ ...c, isClosed: true })))
 
     return next(e)
@@ -148,6 +149,7 @@ export const register: Register = on => {
   on('command.run', { command: 'ringside' }, async ($, e) => {
     const word = e.args.trim()
     if (word === 'close') {
+      focused = drafted = undefined
       await update($, crew, c => ({ ...c, isClosed: true }))
       await $.ui.close({ id: PANE })
 
@@ -245,7 +247,8 @@ export const register: Register = on => {
       await quiet(async () => {
         await end($, id, e.reason === 'answer' ? 'done' : 'failed', await $.clock.now())
         const answer = clean(e.answer ?? '').slice(0, ANSWER_CHARS)
-        if (answer !== '') await patch($, id, () => ({ answer }))
+        // logged too: a report after a typed message must count as newer than the message
+        if (answer !== '') await patch($, id, a => ({ answer, log: a.log.at(-1) === answer ? a.log : push(a, answer) }))
       })
     }
 
@@ -264,13 +267,24 @@ export const register: Register = on => {
     }
 
     if (!e.props.isFocused) focused = undefined
+    if (isInline) focused = drafted = undefined
     const byId = (id: string) => c.agents.find(a => a.id === id)
     const found = (ids: string[]) => ids.flatMap(id => byId(id) ?? [])
     const inUse = drafted ?? focused
-    const isHeld = inUse !== undefined && byId(inUse) !== undefined && [...drawn.tiles, ...drawn.lines].includes(inUse)
+    // only a pane with the keyboard has a cursor to protect; a draft left behind keeps just its window
+    const isHeld =
+      e.props.isFocused && inUse !== undefined && byId(inUse) !== undefined && [...drawn.tiles, ...drawn.lines].includes(inUse)
+    const rowsOnly = () => {
+      const shown = page(c.agents, Math.max(1, Math.min(6, height - 1)), c.page)
+
+      return { tiles: shown.items, lines: [] as Agent[], index: shown.index, pages: shown.pages, slots: 0 }
+    }
     const view = isHeld
       ? { ...drawn, tiles: found(drawn.tiles), lines: found(drawn.lines) }
-      : { ...arrange(c.agents, width, height, c.page), hasClear: c.agents.some(a => a.status !== 'running') }
+      : {
+          ...(isInline ? rowsOnly() : arrange(c.agents, width, height, c.page, drafted)),
+          hasClear: c.agents.some(a => a.status !== 'running'),
+        }
     drawn = { ...view, tiles: view.tiles.map(a => a.id), lines: view.lines.map(a => a.id) }
 
     const failed = c.agents.filter(a => a.status === 'failed').length
@@ -397,7 +411,7 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column">
           {header}
-          {[...view.tiles, ...view.lines].slice(0, Math.min(6, height)).map(oneRow)}
+          {view.tiles.map(oneRow)}
           <Text dimColor wrap="truncate-end">
             No windows here: they need full screen (/tui fullscreen).
           </Text>
@@ -456,7 +470,6 @@ async function markSeen($: EngineInterface) {
 
 /** `undefined` goes back to the main conversation. */
 async function open($: EngineInterface, agentId: string | undefined) {
-  focused = drafted = undefined
   const moved = await $.ui.view(agentId === undefined ? {} : { agentId })
   if (moved.deny !== undefined) $.ui.toast(`ringside: ${oneLine(moved.deny)}`)
 }
@@ -522,7 +535,7 @@ async function tick($: EngineInterface) {
     if (a.status !== 'running') {
       // its turn ended while it waits on background work of its own
       if (status === 'waiting') {
-        await patch($, a.id, () => ({ status: 'running', endedAt: undefined }))
+        await patch($, a.id, () => ({ status: 'running', endedAt: undefined, answer: undefined }))
       }
     } else if (status === 'completed') await end($, a.id, 'done', now)
     else if (status === 'failed' || status === 'killed') await end($, a.id, 'failed', now)
