@@ -576,3 +576,14 @@ test('a new batch trims no agent while a field is in use', async ($, on) => {
   expect((await ui.findAll({ type: 'Input' })).length).toBe(21)
   await ui.unmount()
 })
+
+test('a title pressed from inside the pane opens the pane again, to hand the keys back', async ($, on) => {
+  const opened = engine(on)
+  on('ui.view', () => ({ value: {} }))
+  await spawn($, 'alpha')
+  const base = pane(60, 24)
+  const ui = await $.ui.mount({ ...base, props: { ...base.props, isFocused: true } })
+  await ui.press({ key: 'view:a1' })
+  expect(opened.length).toBe(2)
+  await ui.unmount()
+})

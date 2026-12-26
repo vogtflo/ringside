@@ -6,6 +6,8 @@ import { clean, cut, display, elapsed, grid, keep, lineOf, plan, span, toolLine 
 import type { Drawn } from './layout'
 
 const PANE = 'ringside'
+// blank cells left and right of everything in the pane
+const PADDING = 2
 const LOG_LINES = 100
 const LOG_CHARS = 20000
 const LIVE_CHARS = 8000
@@ -299,7 +301,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button, Input } = $.ui.resolve(e)
     const c = await read($, crew)
-    const width = Math.max(10, e.props.bodyColumns)
+    const width = Math.max(10, e.props.bodyColumns - 2 * PADDING)
     const isInline = e.props.placement === 'inline'
     const height = Math.max(3, e.props.scroll.bodyRows - 1)
 
@@ -389,7 +391,7 @@ export const register: Register = on => {
     const time = (a: Agent) => elapsed((a.endedAt ?? c.now) - a.startedAt)
     // the title is a button: it puts the agent's own transcript in the main view, and back
     const title = (a: Agent, columns: number) => (
-      <Button key={`view:${a.id}`} plain onPress={() => open($, e.props.view.agentId === a.id ? undefined : a.id)}>
+      <Button key={`view:${a.id}`} plain onPress={() => open($, e.props.view.agentId === a.id ? undefined : a.id, e.props.isFocused)}>
         <Text bold={a.status === 'running' || !a.isSeen} dimColor={a.status === 'done' && a.isSeen} color={look(a).title}>
           {cut(a.title, columns)}
         </Text>
@@ -497,7 +499,7 @@ export const register: Register = on => {
 
     if (isInline) {
       return (
-        <Box flexDirection="column">
+        <Box flexDirection="column" paddingX={PADDING}>
           {header}
           {view.tiles.map(oneRow)}
           <Text dimColor wrap="truncate-end">
@@ -512,12 +514,12 @@ export const register: Register = on => {
     let top = 1
 
     return (
-      <Box flexDirection="column">
+      <Box flexDirection="column" paddingX={PADDING}>
         {header}
         {grid(view.tiles, width, area, Math.max(view.slots, view.tiles.length)).map(row => {
           const y = top
           top += row[0]!.height
-          let left = 0
+          let left = PADDING
 
           return (
             <Box flexDirection="row" gap={1}>
@@ -546,10 +548,18 @@ async function markSeen($: EngineInterface) {
   }))
 }
 
-/** `undefined` goes back to the main conversation. */
-async function open($: EngineInterface, agentId: string | undefined) {
+/** `undefined` goes back to the main conversation. `hasKeys`: the pane holds the keyboard. */
+async function open($: EngineInterface, agentId: string | undefined, hasKeys: boolean) {
   const moved = await $.ui.view(agentId === undefined ? {} : { agentId })
-  if (moved.deny !== undefined) $.ui.toast(`ringside: ${oneLine(moved.deny)}`)
+  if (moved.deny !== undefined) $.ui.toast(`ringside: no transcript to show (${oneLine(moved.deny)}). Write in the window instead.`)
+  // no call moves the cursor to the prompt: a pane closed and opened again hands the keys back
+  else if (hasKeys) {
+    focused = drafted = undefined
+    await quiet(async () => {
+      await $.ui.close({ id: PANE })
+      await show($)
+    })
+  }
 }
 
 /** Sends what the person typed in a tile to that agent. */
