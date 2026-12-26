@@ -19,13 +19,8 @@ ringside is a mod: a plugin that changes the Claude Code interface.
 In Claude Code:
 
 ```
-/plugin install ringside --marketplace vogtflo/ringside
-```
-
-Or try it from a clone, without installing:
-
-```
-claude --plugin-dir /path/to/ringside
+/plugin marketplace add vogtflo/ringside
+/plugin install ringside@ringside
 ```
 
 A mod runs with your permissions. ringside itself reads and writes no files, starts no programs and makes no network requests.
@@ -77,12 +72,9 @@ Claude Code drops a finished agent's transcript after a while. Then only the fir
 - ringside cannot show that an agent waits for your permission. The question appears in the chat as usual.
 - Teammates and workflow agents are not tested.
 
-## Develop
+## Development
 
-```
-claude plugin validate .
-claude plugin test .
-```
+Check the plugin with `claude plugin validate .` and run the tests with `claude plugin test .`
 
 ## License
 
