@@ -255,7 +255,7 @@ test('text typed in a tile goes to that agent', async ($, on) => {
   expect(screen).toContain('» hurry up')
   expect(screen).toContain('» lost')
   expect(screen).toContain('» not sent')
-  expect(toasts).toEqual(['ringside: not sent: gone'])
+  expect(toasts).toEqual(['not sent: gone'])
   await ui.unmount()
 })
 
@@ -652,4 +652,24 @@ test('a name click keeps the text typed on another page', async ($, on) => {
   await ui.press({ key: 'view:a2' })
   expect(opened.length).toBe(1)
   await ui.unmount()
+})
+
+test('outside full screen, one message asks for it, once', async ($, on) => {
+  engine(on)
+  const kept = new Map<string, unknown>()
+  const toasts: string[] = []
+  on('store.get', (_: unknown, e: any) => ({ value: kept.get(e.key) }))
+  on('store.set', (_: unknown, e: any) => (kept.set(e.key, e.value), { value: undefined }))
+  on('ui.toast', (_: unknown, e: any) => (toasts.push(e.text), { value: undefined }))
+  on('ui.render', { component: 'AbovePrompt' }, async ($$: any, e: any) => {
+    const { Box } = $$.ui.resolve(e)
+
+    return <Box />
+  })
+  const band = (isFullscreen: boolean) =>
+    ({ plugin: 'ringside', component: 'AbovePrompt', requestId: 'band', surface: 'terminal', viewport: { columns: 100, rows: 30, isFullscreen },
+      props: { hasSurvey: false, isCollapsed: false } }) as any
+  for (const isFullscreen of [true, false, false]) await (await $.ui.mount(band(isFullscreen))).unmount()
+  expect(toasts.length).toBe(1)
+  expect(toasts[0]!).toContain('/tui fullscreen')
 })

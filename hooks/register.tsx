@@ -130,6 +130,21 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // once after installation: without full screen there are no windows
+  let isToldFullscreen = false
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (!isToldFullscreen && e.surface === 'terminal' && e.viewport?.isFullscreen === false) {
+      isToldFullscreen = true
+      await quiet(async () => {
+        if (await $.store.get('toldFullscreen')) return
+        $.ui.toast('run /tui fullscreen once to see agent windows beside the chat', { timeoutMs: 15000 })
+        await $.store.set('toldFullscreen', true)
+      })
+    }
+
+    return next(e)
+  })
+
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear' || e.reason === 'resume') {
       await quiet(() => update($, crew, () => EMPTY))
@@ -570,7 +585,7 @@ async function open($: EngineInterface, id: string, isShown: boolean, hasKeys: b
   const hasWindow = drawn.tiles.includes(id)
   if (moved.deny !== undefined) {
     const hint = hasWindow ? ' Write in the window instead.' : ''
-    $.ui.toast(`ringside: no transcript to show (${oneLine(moved.deny)}).${hint}`)
+    $.ui.toast(`no transcript to show (${oneLine(moved.deny)}).${hint}`)
     if (hasWindow) {
       await quiet(async () => {
         if ((await $.ui.focus({ requestId: PANE, key: `say:${id}` })).deny === undefined) focused = id
@@ -607,7 +622,7 @@ async function say($: EngineInterface, id: string, typed: string) {
   const sent = await $.session
     .send({ to: { agentId: id }, text })
     .catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
-  if (!sent.isDelivered) $.ui.toast(`ringside: not sent: ${oneLine(sent.reason)}`)
+  if (!sent.isDelivered) $.ui.toast(`not sent: ${oneLine(sent.reason)}`)
   // the field is empty by now, so the log keeps what was typed; the short notice stays in view
   const lines = sent.isDelivered ? [`» ${oneLine(text)}`] : [`» ${oneLine(text)}`, '» not sent']
   await patch($, id, a => ({ ...push(a, ...lines), top: undefined }))
