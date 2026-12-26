@@ -329,7 +329,8 @@ export const register: Register = on => {
 
     const head = (a: Agent) => {
       const mark = a.status === 'running' ? '●' : a.status === 'done' ? '✓' : '✗'
-      const color = a.status === 'running' ? 'warning' : a.status === 'done' ? 'success' : 'error'
+      // colour only where there is something to look at
+      const color = a.status === 'running' ? undefined : a.status === 'done' ? 'success' : 'error'
 
       return (
         <Box flexDirection="row" flexShrink={0} gap={1}>
@@ -367,7 +368,7 @@ export const register: Register = on => {
               <Box
                 flexDirection="column"
                 borderStyle="round"
-                borderColor={tile.item.status === 'running' ? 'warning' : 'promptBorder'}
+                borderColor={tile.item.status === 'failed' ? 'error' : 'promptBorder'}
                 paddingX={1}
                 width={tile.width}
                 height={tile.height}
