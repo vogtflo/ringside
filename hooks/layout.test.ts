@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { capacity, clean, grid, order, page, tail, toolLine } from './layout'
+import { arrange, capacity, clean, grid, head, page, tail, toolLine } from './layout'
 import type { Agent } from '../types'
 
 const agent = (id: string, status: Agent['status'], endedAt?: number): Agent => ({
@@ -19,53 +19,50 @@ test('capacity follows the pane size and is never zero', async () => {
   expect(capacity(1, 1).size).toBe(1)
 })
 
-test('tiles stack first and add columns only when rows run out', async () => {
+test('one column while tiles stay roomy, then two', async () => {
   const shape = (n: number, w: number, h: number) =>
     grid(Array.from({ length: n }, (_, i) => i), w, h).map(r => r.length)
 
-  expect(shape(2, 100, 40)).toEqual([1, 1])
-  expect(shape(4, 100, 40)).toEqual([2, 2])
-  expect(shape(4, 60, 40)).toEqual([1, 1, 1, 1])
-  expect(shape(4, 100, 14)).toEqual([2, 2])
+  expect(shape(3, 100, 37)).toEqual([1, 1, 1])
+  expect(shape(4, 100, 30)).toEqual([2, 2])
+  expect(shape(4, 60, 30)).toEqual([1, 1, 1, 1])
   expect(shape(3, 100, 14)).toEqual([2, 1])
 })
 
-test('every row has the same columns, and they fill the pane', async () => {
+test('every row has the same columns, with one cell for the divider', async () => {
   const rows = grid([1, 2, 3], 101, 17)
 
-  expect(rows.map(r => r.map(t => t.width))).toEqual([[51, 50], [51]])
+  expect(rows.map(r => r.map(t => t.width))).toEqual([[50, 50], [50]])
   expect(rows.reduce((sum, r) => sum + r[0]!.height, 0)).toBe(17)
+  expect(grid([5], 101, 17, 4)[0]![0]!.width).toBe(50)
 })
 
-test('a later page keeps the grid of the first', async () => {
-  const [row] = grid([5, 6], 100, 14, 4)
+test('all agents keep windows while they fit, then finished ones become lines', async () => {
+  const all = [agent('a', 'done', 1), agent('b', 'running'), agent('c', 'failed', 2), agent('d', 'running')]
+  const ids = (list: Agent[]) => list.map(a => a.id)
 
-  expect(row!.map(t => [t.width, t.height])).toEqual([[50, 7], [50, 7]])
-  expect(grid([5], 100, 14, 4)[0]![0]!.width).toBe(50)
+  const roomy = arrange(all, 100, 40, 0)
+  expect([ids(roomy.tiles), ids(roomy.lines)]).toEqual([['a', 'b', 'c', 'd'], []])
+
+  const tight = arrange(all, 40, 18, 0)
+  expect([ids(tight.tiles), ids(tight.lines), tight.pages]).toEqual([['b', 'd'], ['c', 'a'], 1])
 })
 
-test('spawn order holds while all agents fit', async () => {
-  const all = [agent('a', 'done', 1), agent('b', 'running'), agent('c', 'failed', 2)]
+test('running agents and lines that do not fit share the pages', async () => {
+  const all = ['a', 'b', 'c'].map(id => agent(id, 'running'))
 
-  expect(order(all, 3).map(a => a.id)).toEqual(['a', 'b', 'c'])
+  expect(arrange(all, 40, 7, 1)).toMatchObject({ index: 1, pages: 3, lines: [] })
+  expect(arrange(all, 40, 7, 9).index).toBe(2)
 })
 
-test('a finished tile keeps its slot until a running agent needs it', async () => {
-  const at = (id: string, startedAt: number, endedAt?: number): Agent => ({
-    ...agent(id, endedAt === undefined ? 'running' : 'done', endedAt),
-    startedAt,
-  })
-  const ids = (all: Agent[]) => order(all, 2).map(a => a.id)
+test('a report reads from its start and marks what is cut', async () => {
+  expect(head('one two three four', 8, 4)).toEqual(['one two', 'three', 'four'])
+  expect(head('one two three four', 8, 2)).toEqual(['one two', 'three…'])
+  expect(head('x', 8, 0)).toEqual([])
+})
 
-  expect(ids([at('a', 1), at('b', 2), at('c', 3)])).toEqual(['a', 'b', 'c'])
-  // a finishes: the waiting c takes its slot, b does not move
-  expect(ids([at('a', 1, 4), at('b', 2), at('c', 3)])).toEqual(['c', 'b', 'a'])
-  // b finishes with nothing waiting: it stays
-  expect(ids([at('a', 1, 4), at('b', 2, 5), at('c', 3)])).toEqual(['c', 'b', 'a'])
-  // d needs a slot: it replaces the finished b
-  expect(ids([at('a', 1, 4), at('b', 2, 5), at('c', 3), at('d', 6)])).toEqual(['c', 'd', 'b', 'a'])
-  // an agent that starts and ends in the same millisecond still has a slot
-  expect(ids([at('a', 1, 1), at('b', 2), at('c', 3)])).toEqual(['c', 'b', 'a'])
+test('lines break between words', async () => {
+  expect(tail(['the sleep finished'], 10, 3)).toEqual(['the sleep', 'finished'])
 })
 
 test('a page past the end shows the last page', async () => {

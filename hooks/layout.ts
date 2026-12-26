@@ -2,48 +2,11 @@ import type { Agent } from '../types'
 
 const MIN_WIDTH = 34
 const MIN_HEIGHT = 6
-
-/**
- * Slot order. All fit: spawn order. Else a tile keeps its slot until a running
- * agent needs it; the rest follow, running ones first.
- */
-export function order(agents: readonly Agent[], size: number): Agent[] {
-  if (agents.length <= size) return [...agents]
-  const events = agents
-    .flatMap((a, i) => [
-      { time: a.startedAt, isStart: 1, i, a },
-      ...(a.status === 'running' ? [] : [{ time: a.endedAt ?? 0, isStart: 0, i, a }]),
-    ])
-    // an agent's own start sorts before its end, else an end frees its slot first
-    .sort((x, y) => x.time - y.time || (x.a === y.a ? y.isStart - x.isStart : x.isStart - y.isStart) || x.i - y.i)
-  const slots: Agent[] = []
-  const rest: Agent[] = []
-  const over = new Set<Agent>()
-  for (const { isStart, a } of events) {
-    if (isStart) {
-      if (slots.length < size) {
-        slots.push(a)
-        continue
-      }
-      const free = slots
-        .filter(s => over.has(s))
-        .sort((x, y) => (x.endedAt ?? 0) - (y.endedAt ?? 0))[0]
-      if (free === undefined) rest.push(a)
-      else rest.push(...slots.splice(slots.indexOf(free), 1, a))
-    } else {
-      over.add(a)
-      const slot = slots.indexOf(a)
-      const next = rest.findIndex(r => !over.has(r))
-      if (slot >= 0 && next >= 0) slots[slot] = rest.splice(next, 1, a)[0]!
-    }
-  }
-  const ended = (a: Agent) => (a.status === 'running' ? Infinity : (a.endedAt ?? 0))
-
-  return [...slots, ...rest.sort((x, y) => (ended(x) === ended(y) ? 0 : ended(y) - ended(x)))]
-}
+// one column reads best: a second one starts only when tiles would get shorter than this
+const ROOMY_HEIGHT = 8
 
 export function capacity(width: number, height: number) {
-  const columns = Math.max(1, Math.floor(width / MIN_WIDTH))
+  const columns = Math.max(1, Math.floor((width + 1) / (MIN_WIDTH + 1)))
   const rows = Math.max(1, Math.floor(height / MIN_HEIGHT))
 
   return { columns, rows, size: columns * rows }
@@ -56,21 +19,47 @@ export function page<T>(items: readonly T[], size: number, wanted: number) {
   return { index, pages, items: items.slice(index * size, (index + 1) * size) }
 }
 
-/** Splits tiles into rows of boxes: two columns from three tiles on, more only when needed. */
+/**
+ * What goes on the wanted page. All agents get a window while they fit. Else the
+ * running ones keep windows and the finished ones become lines, newest first.
+ */
+export function arrange(agents: readonly Agent[], width: number, height: number, wanted: number) {
+  const all = capacity(width, height).size
+  if (agents.length <= all) return { tiles: [...agents], lines: [] as Agent[], index: 0, pages: 1, slots: agents.length }
+  const running = agents.filter(a => a.status === 'running')
+  const ended = agents.filter(a => a.status !== 'running').sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))
+  const rows = running.length === 0 ? height : Math.min(ended.length, Math.max(1, Math.floor(height / 3)))
+  const size = capacity(width, height - rows).size
+  const tiles = page(running, size, wanted)
+  const lines = page(ended, Math.max(1, rows), wanted)
+  const pages = Math.max(tiles.pages, lines.pages)
+
+  return {
+    tiles: tiles.items,
+    lines: lines.items,
+    index: Math.min(Math.max(0, wanted), pages - 1),
+    pages,
+    // a later page keeps the grid of the first
+    slots: Math.min(size, running.length),
+  }
+}
+
+/** Splits tiles into rows: one column while they stay roomy, a one-cell divider between columns. */
 export function grid<T>(items: readonly T[], width: number, height: number, slots = items.length) {
   if (items.length === 0) return []
   const fit = capacity(width, height)
-  let columns = slots < 3 ? 1 : Math.min(2, fit.columns)
+  let columns = height / slots >= ROOMY_HEIGHT ? 1 : Math.min(2, fit.columns, slots)
   while (columns < fit.columns && Math.ceil(slots / columns) > fit.rows) columns++
   const rows = Math.ceil(slots / columns)
+  const usable = width - (columns - 1)
 
-  // every row has the same columns, so the vertical borders line up
+  // every row has the same columns, so the dividers line up
   return Array.from({ length: Math.ceil(items.length / columns) }, (_, r) => {
     const tileHeight = Math.floor(height / rows) + (r < height % rows ? 1 : 0)
 
     return items.slice(r * columns, (r + 1) * columns).map((item, c) => ({
       item,
-      width: Math.floor(width / columns) + (c < width % columns ? 1 : 0),
+      width: Math.floor(usable / columns) + (c < usable % columns ? 1 : 0),
       height: tileHeight,
     }))
   })
@@ -98,9 +87,13 @@ function wrap(line: string, width: number) {
   for (const char of line) {
     const size = cells(char)
     if (used + size > width && part !== '') {
-      out.push(part)
-      part = ''
-      used = 0
+      // break at the last space, unless that would leave the line mostly empty
+      const space = char === ' ' ? part.length : part.lastIndexOf(' ')
+      const cut = space > part.length / 2 ? space : part.length
+      out.push(part.slice(0, cut))
+      part = part.slice(cut).replace(/^ /, '')
+      used = [...part].reduce((sum, one) => sum + cells(one), 0)
+      if (char === ' ' && part === '') continue
     }
     part += char
     used += size
@@ -109,18 +102,45 @@ function wrap(line: string, width: number) {
   return part === '' ? out : [...out, part]
 }
 
-/** The last `count` display lines of the text, hard-wrapped to `width` cells. */
+const display = (text: string, width: number) =>
+  text
+    .split('\n')
+    .filter(l => l.trim() !== '')
+    .flatMap(l => wrap(l, width))
+
+/** The last `count` display lines of the text, wrapped to `width` cells. */
 export function tail(lines: readonly string[], width: number, count: number): string[] {
   const out: string[] = []
   for (let i = lines.length - 1; i >= 0 && out.length < count; i--) {
-    const parts = lines[i]!.split('\n').filter(l => l.trim() !== '')
-    for (let j = parts.length - 1; j >= 0 && out.length < count; j--) {
-      out.unshift(...wrap(parts[j]!, width).slice(-(count - out.length)))
-    }
+    out.unshift(...display(lines[i]!, width).slice(-(count - out.length)))
   }
 
   return out
 }
+
+/** The first `count` display lines, the last of them marked when more follow. */
+export function head(text: string, width: number, count: number): string[] {
+  if (count <= 0) return []
+  const all = display(text, width)
+  if (all.length <= count) return all
+
+  return [...all.slice(0, count - 1), `${cut(all[count - 1]!, width - 1)}…`]
+}
+
+/** The text cut to `width` cells. */
+export function cut(text: string, width: number) {
+  let out = ''
+  let used = 0
+  for (const char of text) {
+    used += cells(char)
+    if (used > width) break
+    out += char
+  }
+
+  return out
+}
+
+export const size = (text: string) => [...text].reduce((sum, char) => sum + cells(char), 0)
 
 export function elapsed(ms: number) {
   const s = Math.max(0, Math.floor(ms / 1000))

@@ -53,7 +53,7 @@ test('a spawn opens the pane once and draws a tile with its work', async ($, on)
   expect(opened).toEqual(['ringside'])
   expect(screen).toContain('read the docs')
   expect(screen).toContain('› Bash npm test')
-  expect(screen).toContain('2 running, 0 done')
+  expect(screen).toContain('2 running')
   await ui.unmount()
 })
 
@@ -64,10 +64,10 @@ test('a finished agent is marked, and clear removes it', async ($, on) => {
   await $.turn.complete({ agentId: 'a1', reason: 'answer', answer: 'ok' } as any)
 
   const ui = await $.ui.mount(pane())
-  expect(await texts(ui)).toContain('1 running, 1 done')
+  expect(await texts(ui)).toContain('1 running · 1 done')
   await ui.press({ key: 'clear' })
   const screen = await texts(ui)
-  expect(screen).toContain('1 running, 0 done')
+  expect(screen).toContain('1 running')
   expect(screen.includes('first')).toBe(false)
   await ui.unmount()
 })
@@ -138,7 +138,7 @@ test('an agent that finished before its spawn resolved stays finished', async ($
   await spawn($, 'quick')
 
   const ui = await $.ui.mount(pane())
-  expect(await texts(ui)).toContain('0 running, 1 done')
+  expect(await texts(ui)).toContain('1 done')
   await ui.unmount()
 })
 
@@ -171,7 +171,7 @@ test('the list ends agents no event ended, and revives a waiting one', async ($,
 
   const ui = await $.ui.mount(pane())
   // a1 killed, a2 gone, a3 never listed, a4 back from waiting
-  expect(await texts(ui)).toContain('2 running, 1 done, 1 failed')
+  expect(await texts(ui)).toContain('2 running · 1 done · 1 failed')
   await ui.unmount()
 })
 
@@ -263,13 +263,13 @@ test('waking a finished agent keeps the page', async ($, on) => {
   const list = [{ id: 'a3', status: 'running', description: 'job 3', type: 'x' }]
   on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
   engine(on, list)
-  for (let i = 1; i <= 3; i++) await spawn($, `job ${i}`)
-  for (let i = 1; i <= 3; i++) await $.turn.complete({ agentId: `a${i}`, reason: 'answer', answer: '' } as any)
+  for (let i = 1; i <= 5; i++) await spawn($, `job ${i}`)
+  for (let i = 1; i <= 5; i++) await $.turn.complete({ agentId: `a${i}`, reason: 'answer', answer: '' } as any)
 
-  const ui = await $.ui.mount(pane(40, 13))
+  const ui = await $.ui.mount(pane(40, 4))
   await ui.press({ key: 'next' })
   await $.turn.start({ text: '', turnId: 't', agentId: 'a3' } as any)
-  expect(await texts(ui)).toContain('2/2')
+  expect(await texts(ui)).toContain('2/4')
   await ui.unmount()
 })
 
@@ -360,10 +360,23 @@ test('an answer handed back through a tool shows as text', async ($, on) => {
   engine(on)
   await spawn($, 'solo')
   await $.tool.call({ tool: 'SubagentHandback', message: 'the answer is 42', agentId: 'a1' } as any)
+  await $.turn.complete({ agentId: 'a1', reason: 'answer', answer: 'the answer is 42' } as any)
 
   const ui = await $.ui.mount(pane())
   const screen = await texts(ui)
   expect(screen).toContain('the answer is 42')
   expect(screen.includes('SubagentHandback')).toBe(false)
+  await ui.unmount()
+})
+
+test('pressing a title shows that agent in the main view', async ($, on) => {
+  engine(on)
+  const views: unknown[] = []
+  on('ui.view', (_: unknown, e: any) => (views.push(e.agentId), { value: {} }))
+  await spawn($, 'tests')
+
+  const ui = await $.ui.mount(pane())
+  await ui.press({ key: 'view:a1' })
+  expect(views).toEqual(['a1'])
   await ui.unmount()
 })

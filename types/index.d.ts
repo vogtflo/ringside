@@ -8,6 +8,10 @@ export type Agent = {
   endedAt?: number
   log: string[]
   live: string
+  /** what the finished agent reported */
+  answer?: string
+  /** the person has looked since it finished */
+  isSeen?: boolean
   /** seen in `$.agent.list()`, so its absence there means it ended */
   isListed?: boolean
 }

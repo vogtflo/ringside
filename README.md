@@ -2,9 +2,9 @@
 
 Watch your Claude Code subagents work, side by side with the main chat.
 
-ringside is a mod for Claude Code. When Claude starts a subagent, a pane opens beside the chat with one live tile for each agent: its name, run time, tool calls and latest text. The main chat stays where it is.
+ringside is a mod for Claude Code. When Claude starts a subagent, a pane opens beside the chat with one window for each agent: its name, run time, tool calls, latest text, and a text field. A finished window shows the agent's report. The main chat stays where it is.
 
-![Four ringside agent windows](assets/screenshot.png)
+![Ringside agent windows](assets/screenshot.png)
 
 ## Install
 
@@ -22,7 +22,11 @@ claude --plugin-dir /path/to/ringside
 
 ## Use
 
-The pane opens by itself with the first subagent. Tiles get smaller as more agents start. When they do not all fit at a readable size, they are split into pages.
+The pane opens by itself with the first subagent. Windows share the pane in one column while there is room, then in two.
+
+When they do not all fit, running agents keep their windows and finished ones become one line each. What still does not fit is split into pages.
+
+Click a window's title to see that agent's full transcript in the main view, and click it again to go back.
 
 | Command | Effect |
 | --- | --- |
@@ -44,9 +48,22 @@ Each tile has a text field. Click it, or run `/ringside` and press `Tab` until t
 - While the cursor is in a field, `n`, `p` and `c` type letters. Press `Esc` first to use them as keys.
 - A window with a half-typed message stays where it is until you send it or turn the page.
 
-`●` running, `✓` done, `✗` failed or stopped.
+`●` running, `✓` done, `✗` failed or stopped, `▶` shown in the main view. A finished agent's name stays blue until you have looked.
 
-A finished tile keeps its place until a running agent needs it. A pane you close stays closed until your next prompt.
+A pane you close stays closed until your next prompt.
+
+ringside cannot mark an agent that waits for your permission: Claude Code does not let a mod watch those questions. The question itself appears in the chat as usual.
+
+## Write to a subagent
+
+Each window has a text field. Click it, or run `/ringside` and press `Tab` until the cursor is in it. Type and press `Enter`.
+
+- A running agent reads the message at its next step.
+- A finished agent wakes up and answers.
+- The agent sees it as a message from its coordinator (the main chat), not as a prompt from you.
+- The main chat gets a short note with your message, so that it knows why the agent did something extra.
+- While the cursor is in a field, `n`, `p` and `c` type letters. Press `Esc` first to use them as keys.
+- While the cursor is in a field, the windows do not move.
 
 ## Requirements and limits
 

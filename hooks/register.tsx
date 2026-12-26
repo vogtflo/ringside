@@ -2,16 +2,17 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Agent, Crew, Status } from '../types'
-import { capacity, clean, elapsed, grid, order, page, tail, toolLine } from './layout'
+import { arrange, clean, cut, elapsed, grid, head, size, tail, toolLine } from './layout'
 
 const PANE = 'ringside'
 const LOG_LINES = 40
 const LIVE_CHARS = 2000
 const ENDED_LOG_LINES = 20
+const ANSWER_CHARS = 4000
 const MAX_ENDED = 50
 const FLUSH_MS = 250
 const EMPTY: Crew = { agents: [], page: 0, now: 0, isClosed: false }
-const crew = atom({ plugin: 'ringside', key: 'crew' } as const, EMPTY, { shape: 'crew-2' })
+const crew = atom({ plugin: 'ringside', key: 'crew' } as const, EMPTY, { shape: 'crew-3' })
 
 // bookkeeping must never break the agent's own work
 const quiet = (work: () => Promise<unknown>) => work().then(() => {}, () => {})
@@ -29,25 +30,11 @@ function trim(agents: Agent[]) {
   return agents.filter(a => !dropped.has(a))
 }
 
-// the page count last drawn, which `next` and `prev` wrap around
-let drawnPages = 1
-let drawnPage = 0
 // Claude Code keeps the cursor by its position among the fields and buttons, so
 // while a field is in use none of them may move, appear or go: they stay as last drawn
-let drawn = { ids: [] as string[], size: 0, hasPager: false, hasClear: false }
+let drawn = { tiles: [] as string[], lines: [] as string[], index: 0, pages: 1, slots: 0, hasClear: false }
 let focused: string | undefined
 let drafted: string | undefined
-
-/** The last drawn order, with newcomers after it. */
-function held(agents: readonly Agent[]) {
-  const at = (a: Agent) => {
-    const i = drawn.ids.indexOf(a.id)
-
-    return i < 0 ? drawn.ids.length : i
-  }
-
-  return [...agents].sort((a, b) => at(a) - at(b))
-}
 
 function patch($: EngineInterface, id: string, change: (a: Agent) => Partial<Agent>) {
   return update($, crew, c =>
@@ -64,6 +51,7 @@ async function end($: EngineInterface, id: string, status: Status, now: number) 
     status,
     endedAt: now,
     live: '',
+    isSeen: false,
     log: (a.live === '' ? a.log : push(a, a.live)).slice(-ENDED_LOG_LINES),
   }))
   if (running(await read($, crew)) === 0) $.ui.status(undefined)
@@ -87,7 +75,7 @@ async function start($: EngineInterface, id: string, title: string) {
         ? c.agents.map(a =>
             // a woken agent counts its time, and takes its place, from now
             a.id === id && a.status !== 'running'
-              ? { ...a, status: 'running' as const, startedAt: now, endedAt: undefined }
+              ? { ...a, status: 'running' as const, startedAt: now, endedAt: undefined, answer: undefined }
               : a,
           )
         : [...(isNewBatch ? trim(c.agents) : c.agents), agent],
@@ -103,6 +91,7 @@ async function show($: EngineInterface, isAsked = false) {
     id: PANE,
     title: 'Agents',
     columns: 999,
+    backgroundColor: 'transparent',
     ...(isAsked && { focus: true as const }),
   })
   $.ui.status(opened.isPlaced ? undefined : 'type /ringside to watch your agents')
@@ -140,7 +129,8 @@ export const register: Register = on => {
 
   on('ui.focus', { requestId: PANE }, async ($, e, next) => {
     const moved = await next(e)
-    focused = e.element?.startsWith('say:') ? e.element.slice(4) : undefined
+    focused = e.element?.match(/^(?:say|view):(.+)$/)?.[1]
+    await quiet(() => markSeen($))
 
     return moved
   })
@@ -149,6 +139,7 @@ export const register: Register = on => {
     // `/ringside close` must not undo itself
     if (e.origin.kind === 'composer' && e.command?.name !== 'ringside') {
       await quiet(() => update($, crew, c => ({ ...c, isClosed: false })))
+      await quiet(() => markSeen($))
     }
 
     return next(e)
@@ -240,11 +231,10 @@ export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     const id = e.agentId
     if (id === undefined) return next(e)
-    // some agents hand their answer back as a tool call: show the answer, not the tool
-    const { message } = e as { message?: unknown }
-    const line =
-      String(e.tool) === 'SubagentHandback' && typeof message === 'string' ? clean(message) : toolLine(String(e.tool), e)
-    await quiet(() => patch($, id, a => ({ log: push(a, line) })))
+    // the handed-back report is the answer, which the end of the turn brings
+    if (String(e.tool) !== 'SubagentHandback') {
+      await quiet(() => patch($, id, a => ({ log: push(a, toolLine(String(e.tool), e)) })))
+    }
 
     return next(e)
   })
@@ -254,6 +244,8 @@ export const register: Register = on => {
     if (id !== undefined) {
       await quiet(async () => {
         await end($, id, e.reason === 'answer' ? 'done' : 'failed', await $.clock.now())
+        const answer = clean(e.answer ?? '').slice(0, ANSWER_CHARS)
+        if (answer !== '') await patch($, id, () => ({ answer }))
       })
     }
 
@@ -272,52 +264,54 @@ export const register: Register = on => {
     }
 
     if (!e.props.isFocused) focused = undefined
-    const inUse = c.agents.find(a => a.id === (drafted ?? focused))
-    const fits = isInline ? Math.min(6, height) : capacity(width, height).size
-    const size = inUse === undefined || drawn.size === 0 ? fits : drawn.size
-    const ordered = inUse === undefined ? order(c.agents, size) : held(c.agents)
-    const wanted = inUse === undefined ? c.page : Math.floor(ordered.indexOf(inUse) / size)
-    const shown = page(ordered, size, wanted)
-    const hasEnded = c.agents.some(a => a.status !== 'running')
-    drawn = {
-      ids: ordered.map(a => a.id),
-      size,
-      hasPager: inUse === undefined ? shown.pages > 1 : drawn.hasPager,
-      hasClear: inUse === undefined ? hasEnded : drawn.hasClear,
-    }
-    drawnPages = shown.pages
-    drawnPage = shown.index
+    const byId = (id: string) => c.agents.find(a => a.id === id)
+    const found = (ids: string[]) => ids.flatMap(id => byId(id) ?? [])
+    const inUse = drafted ?? focused
+    const isHeld = inUse !== undefined && byId(inUse) !== undefined && [...drawn.tiles, ...drawn.lines].includes(inUse)
+    const view = isHeld
+      ? { ...drawn, tiles: found(drawn.tiles), lines: found(drawn.lines) }
+      : { ...arrange(c.agents, width, height, c.page), hasClear: c.agents.some(a => a.status !== 'running') }
+    drawn = { ...view, tiles: view.tiles.map(a => a.id), lines: view.lines.map(a => a.id) }
+
     const failed = c.agents.filter(a => a.status === 'failed').length
     const done = c.agents.length - running(c) - failed
+    const counts = [
+      { n: running(c), short: '●', long: 'running', color: undefined },
+      { n: done, short: '✓', long: 'done', color: undefined },
+      { n: failed, short: '✗', long: 'failed', color: 'error' as const },
+    ].filter(count => count.n > 0)
 
     const header = (
       <Box flexDirection="row" gap={1}>
         <Box flexShrink={0}>
           <Text bold>
-            {width < 50
-              ? `●${running(c)} ✓${done}${failed > 0 ? ` ✗${failed}` : ''}`
-              : `${running(c)} running, ${done} done${failed > 0 ? `, ${failed} failed` : ''}`}
+            {counts.map((count, i) => (
+              <Text color={count.color}>
+                {i > 0 ? (width < 50 ? ' ' : ' · ') : ''}
+                {width < 50 ? `${count.short}${count.n}` : `${count.n} ${count.long}`}
+              </Text>
+            ))}
           </Text>
         </Box>
-        {drawn.hasPager && (
+        {view.pages > 1 && (
           <Box flexDirection="row" gap={1}>
             <Button key="prev" plain hotkey="p" onPress={() => turnPage($, -1)}>
               prev
             </Button>
             <Text dimColor>
-              {shown.index + 1}/{shown.pages}
+              {view.index + 1}/{view.pages}
             </Text>
             <Button key="next" plain hotkey="n" onPress={() => turnPage($, 1)}>
               next
             </Button>
           </Box>
         )}
-        {drawn.hasClear && (
+        {view.hasClear && (
           <Button key="clear" plain hotkey="c" onPress={() => clear($)}>
             clear
           </Button>
         )}
-        {width >= 72 && !isInline && (shown.pages > 1 || done + failed > 0) && (
+        {width >= 72 && !isInline && (view.pages > 1 || view.hasClear) && (
           <Box flexShrink={1}>
             <Text dimColor wrap="truncate-end">
               {e.props.isFocused ? 'esc: back' : '/ringside for keys'}
@@ -327,31 +321,83 @@ export const register: Register = on => {
       </Box>
     )
 
-    const head = (a: Agent) => {
-      const mark = a.status === 'running' ? '●' : a.status === 'done' ? '✓' : '✗'
-      // colour only where there is something to look at
-      const color = a.status === 'running' ? undefined : a.status === 'done' ? 'success' : 'error'
+    const look = (a: Agent) => {
+      if (a.status === 'running') return { mark: '●', color: undefined, title: undefined }
+      if (a.status === 'failed') return { mark: '✗', color: 'error' as const, title: 'error' as const }
+
+      return { mark: '✓', color: 'success' as const, title: a.isSeen ? undefined : ('suggestion' as const) }
+    }
+    const time = (a: Agent) => elapsed((a.endedAt ?? c.now) - a.startedAt)
+    // the title is a button: it puts the agent's own transcript in the main view, and back
+    const title = (a: Agent, columns: number) => (
+      <Button key={`view:${a.id}`} plain onPress={() => open($, e.props.view.agentId === a.id ? undefined : a.id)}>
+        <Text bold={a.status === 'running' || !a.isSeen} dimColor={a.status === 'done' && a.isSeen} color={look(a).title}>
+          {cut(a.title, columns)}
+        </Text>
+      </Button>
+    )
+
+    /** `─ ● name ───── 0:31 ─` across the tile. */
+    const rule = (a: Agent, columns: number) => {
+      const clock = time(a)
+      const room = Math.max(1, columns - clock.length - 9)
+      const name = cut(a.title, room)
 
       return (
-        <Box flexDirection="row" flexShrink={0} gap={1}>
-          <Text color={color}>{mark}</Text>
-          <Box flexGrow={1} flexShrink={1}>
-            <Text bold wrap="truncate-end">
-              {a.title}
-            </Text>
-          </Box>
-          <Box flexShrink={0}>
-            <Text dimColor>{elapsed((a.endedAt ?? c.now) - a.startedAt)}</Text>
-          </Box>
+        <Box flexDirection="row" flexShrink={0}>
+          <Text dimColor>─ </Text>
+          <Text color={look(a).color}>{e.props.view.agentId === a.id ? '▶' : look(a).mark} </Text>
+          {title(a, room)}
+          <Text dimColor>
+            {' '}
+            {'─'.repeat(Math.max(1, columns - size(name) - clock.length - 8))} {clock} ─
+          </Text>
         </Box>
       )
     }
+
+    const body = (a: Agent, columns: number, rows: number) => {
+      // a finished agent's report reads from its start, everything else from its newest line
+      const isReport = a.status !== 'running' && a.answer !== undefined && !a.log.at(-1)?.startsWith('»')
+      const lines = isReport
+        ? head(a.answer!, columns, rows)
+        : tail(a.live === '' ? a.log : [...a.log, a.live], columns, rows)
+
+      return (
+        <Box flexDirection="column" flexGrow={1} flexShrink={1} overflow="hidden" paddingX={1}>
+          {lines.map(line => (
+            <Text
+              color={line.startsWith('»') ? 'suggestion' : undefined}
+              dimColor={line.startsWith('›')}
+              wrap="truncate-end"
+            >
+              {line}
+            </Text>
+          ))}
+        </Box>
+      )
+    }
+
+    const oneRow = (a: Agent) => (
+      <Box flexDirection="row" flexShrink={0} gap={1} paddingX={1}>
+        <Text color={look(a).color}>{e.props.view.agentId === a.id ? '▶' : look(a).mark}</Text>
+        <Box flexShrink={0}>{title(a, Math.max(8, Math.floor(width / 3)))}</Box>
+        <Box flexShrink={0}>
+          <Text dimColor>{time(a)}</Text>
+        </Box>
+        <Box flexShrink={1}>
+          <Text dimColor wrap="truncate-end">
+            {oneLine(a.answer ?? a.log.at(-1) ?? '')}
+          </Text>
+        </Box>
+      </Box>
+    )
 
     if (isInline) {
       return (
         <Box flexDirection="column">
           {header}
-          {shown.items.map(head)}
+          {[...view.tiles, ...view.lines].slice(0, Math.min(6, height)).map(oneRow)}
           <Text dimColor wrap="truncate-end">
             No windows here: they need full screen (/tui fullscreen).
           </Text>
@@ -359,52 +405,60 @@ export const register: Register = on => {
       )
     }
 
+    const area = Math.max(3, height - view.lines.length)
+
     return (
       <Box flexDirection="column">
         {header}
-        {grid(shown.items, width, height, shown.pages > 1 ? size : shown.items.length).map(row => (
+        {grid(view.tiles, width, area, Math.max(view.slots, view.tiles.length)).map(row => (
           <Box flexDirection="row">
-            {row.map(tile => (
-              <Box
-                flexDirection="column"
-                borderStyle="round"
-                borderColor={tile.item.status === 'failed' ? 'error' : 'promptBorder'}
-                paddingX={1}
-                width={tile.width}
-                height={tile.height}
-              >
-                {head(tile.item)}
-                <Box flexDirection="column" flexGrow={1} flexShrink={1} overflow="hidden">
-                  {tail(
-                    tile.item.live === '' ? tile.item.log : [...tile.item.log, tile.item.live],
-                    Math.max(1, tile.width - 4),
-                    Math.max(0, tile.height - 4),
-                  ).map(line => (
-                    <Text
-                      color={line.startsWith('»') ? 'suggestion' : undefined}
-                      dimColor={line.startsWith('›')}
-                      wrap="truncate-end"
-                    >
-                      {line}
-                    </Text>
+            {row.map((tile, i) => [
+              i > 0 && (
+                <Box flexDirection="column" width={1}>
+                  {Array.from({ length: tile.height }, () => (
+                    <Text dimColor>│</Text>
                   ))}
                 </Box>
-                <Input
-                  key={`say:${tile.item.id}`}
-                  placeholder={tile.item.status === 'running' ? '» write to this agent' : '» write to resume'}
-                  submitLabel="send"
-                  onInput={text => {
-                    drafted = text === '' ? undefined : tile.item.id
-                  }}
-                  onSubmit={text => say($, tile.item.id, text)}
-                />
-              </Box>
-            ))}
+              ),
+              <Box flexDirection="column" width={tile.width} height={tile.height}>
+                {rule(tile.item, tile.width)}
+                {body(tile.item, Math.max(1, tile.width - 2), Math.max(0, tile.height - 2))}
+                <Box paddingX={1}>
+                  <Input
+                    key={`say:${tile.item.id}`}
+                    placeholder="› write"
+                    submitLabel="send"
+                    onInput={text => {
+                      drafted = text === '' ? undefined : tile.item.id
+                    }}
+                    onSubmit={text => say($, tile.item.id, text)}
+                  />
+                </Box>
+              </Box>,
+            ])}
           </Box>
         ))}
+        {view.lines.map(oneRow)}
       </Box>
     )
   })
+}
+
+/** Finished agents the person has had a chance to see lose their highlight. */
+async function markSeen($: EngineInterface) {
+  const c = await read($, crew)
+  if (!c.agents.some(a => a.status !== 'running' && !a.isSeen)) return
+  await update($, crew, old => ({
+    ...old,
+    agents: old.agents.map(a => (a.status === 'running' ? a : { ...a, isSeen: true })),
+  }))
+}
+
+/** `undefined` goes back to the main conversation. */
+async function open($: EngineInterface, agentId: string | undefined) {
+  focused = drafted = undefined
+  const moved = await $.ui.view(agentId === undefined ? {} : { agentId })
+  if (moved.deny !== undefined) $.ui.toast(`ringside: ${oneLine(moved.deny)}`)
 }
 
 /** Sends what the person typed in a tile to that agent. */
@@ -443,11 +497,7 @@ function turnPage($: EngineInterface, by: number) {
   // leaving the page is the person's choice: the field and its draft go with it
   focused = drafted = undefined
 
-  return update($, crew, c => {
-    const at = drawnPage
-
-    return { ...c, page: (at + by + drawnPages) % drawnPages }
-  })
+  return update($, crew, c => ({ ...c, page: (drawn.index + by + drawn.pages) % drawn.pages }))
 }
 
 function clear($: EngineInterface) {
