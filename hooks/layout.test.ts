@@ -48,6 +48,23 @@ test('all agents keep windows while they fit, then finished ones become lines', 
   expect([ids(tight.tiles), ids(tight.lines), tight.pages]).toEqual([['b', 'd'], ['c', 'a'], 1])
 })
 
+test('a seen success folds while another agent runs, if no page is added', async () => {
+  const seen = (id: string, status: Agent['status']): Agent => ({ ...agent(id, status, 1), isSeen: true })
+  const all = [seen('a', 'done'), agent('b', 'running'), seen('c', 'failed'), agent('d', 'done', 2)]
+  const ids = (list: Agent[]) => list.map(a => a.id)
+
+  const out = arrange(all, 100, 40, 0)
+  expect([ids(out.tiles), ids(out.lines)]).toEqual([['b', 'c', 'd'], ['a']])
+  expect(arrange(all, 100, 40, 0, 'a').lines).toEqual([])
+  expect(arrange([seen('a', 'done')], 100, 40, 0).lines).toEqual([])
+})
+
+test('folding never adds a page', async () => {
+  const all = [...['a', 'b', 'c'].map(id => agent(id, 'running')), { ...agent('d', 'done', 1), isSeen: true }]
+
+  expect(arrange(all, 69, 12, 0)).toMatchObject({ lines: [], pages: 1 })
+})
+
 test('running agents and lines that do not fit share the pages', async () => {
   const all = ['a', 'b', 'c'].map(id => agent(id, 'running'))
 

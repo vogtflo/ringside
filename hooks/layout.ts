@@ -20,14 +20,19 @@ export function page<T>(items: readonly T[], size: number, wanted: number) {
 }
 
 /**
- * What goes on the wanted page. All agents get a window while they fit. Else the
- * running ones keep windows and the finished ones become lines, newest first.
+ * What goes on the wanted page. All agents get a window while they fit, but seen
+ * successful ones become lines while others run. When they do not fit, only the
+ * running ones keep windows. Lines are newest first.
  * A pinned agent, one with a draft, keeps a window and picks the page.
  */
 export function arrange(agents: readonly Agent[], width: number, height: number, wanted: number, pinned?: string) {
   const all = capacity(width, height).size
-  if (agents.length <= all) return { tiles: [...agents], lines: [] as Agent[], index: 0, pages: 1, slots: agents.length }
-  const windowed = (a: Agent) => a.status === 'running' || a.id === pinned
+  const fits = agents.length <= all
+  const busy = agents.some(a => a.status === 'running')
+  const folds = (a: Agent) => busy && a.status === 'done' && a.isSeen === true && a.id !== pinned
+  const whole = { tiles: [...agents], lines: [] as Agent[], index: 0, pages: 1, slots: agents.length }
+  if (fits && !agents.some(folds)) return whole
+  const windowed = (a: Agent) => a.status === 'running' || a.id === pinned || (fits && !folds(a))
   // oldest start first: a woken agent queues behind the ones already running
   const running = agents.filter(windowed).sort((a, b) => a.startedAt - b.startedAt)
   const ended = agents.filter(a => !windowed(a)).sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0))
@@ -38,6 +43,8 @@ export function arrange(agents: readonly Agent[], width: number, height: number,
   const tiles = page(running, size, target)
   const lines = page(ended, Math.max(1, rows), target)
   const pages = Math.max(tiles.pages, lines.pages)
+  // folding must never add a page
+  if (fits && pages > 1) return whole
 
   return {
     tiles: tiles.items,

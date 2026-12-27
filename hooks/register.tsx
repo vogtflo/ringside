@@ -41,6 +41,9 @@ function trim(agents: Agent[]) {
 
 let drawn: Drawn = { tiles: [], lines: [], index: 0, pages: 1, slots: 0, hasClear: false, known: [] }
 let focused: string | undefined
+// a pane the person asked for, or one that takes no width, does not close by itself
+let isKept = false
+let isInlineNow = false
 let drafted: string | undefined
 // what is typed in each field: a pane closed and opened again comes back empty
 const drafts = new Map<string, string>()
@@ -99,6 +102,7 @@ async function start($: EngineInterface, id: string, title: string) {
           [...(isNewBatch && (drafted ?? focused) === undefined ? trim(c.agents) : c.agents), agent],
     }
   })
+  if (isNewBatch) isKept = false
   // a pane the person closed stays closed until their next prompt
   if (isNewBatch && !before.isClosed) await show($)
 }
@@ -147,8 +151,12 @@ export const register: Register = on => {
 
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear' || e.reason === 'resume') {
+      focused = drafted = undefined
+      drafts.clear()
+      isKept = false
       await quiet(() => update($, crew, () => EMPTY))
       $.ui.status(undefined)
+      await quiet(() => $.ui.close({ id: PANE }))
     }
 
     return next(e)
@@ -157,7 +165,10 @@ export const register: Register = on => {
   on('ui.close', { id: PANE }, async ($, e, next) => {
     focused = drafted = undefined
     drafts.clear()
-    if (e.origin.kind === 'person') await quiet(() => update($, crew, c => ({ ...c, isClosed: true })))
+    if (e.origin.kind === 'person') {
+      isKept = false
+      await quiet(() => update($, crew, c => ({ ...c, isClosed: true })))
+    }
 
     return next(e)
   })
@@ -165,7 +176,8 @@ export const register: Register = on => {
   on('ui.focus', { requestId: PANE }, async ($, e, next) => {
     const moved = await next(e)
     focused = e.element?.match(/^(?:say|view):(.+)$/)?.[1]
-    await quiet(() => markSeen($))
+    const id = focused
+    if (id !== undefined) await quiet(() => patch($, id, a => (a.status === 'running' ? {} : { isSeen: true })))
 
     return moved
   })
@@ -178,7 +190,7 @@ export const register: Register = on => {
       ? regions.find(
           r => at.column >= r.x && at.column < r.x + r.width && at.row >= r.y && at.row < r.y + r.height,
         )
-      : regions.find(r => r.id === (drafted ?? focused))
+      : regions.find(r => r.id === (focused ?? drafted))
     if (region === undefined) return next(e)
     const start = Math.min(region.max, Math.max(0, region.start + e.by))
     region.start = start
@@ -192,6 +204,12 @@ export const register: Register = on => {
     if (e.origin.kind === 'composer' && e.command?.name !== 'ringside') {
       await quiet(() => update($, crew, c => ({ ...c, isClosed: false })))
       await quiet(() => markSeen($))
+      // all done: give the chat its width back, unless a field still holds text
+      await quiet(async () => {
+        const { agents } = await read($, crew)
+        if (isKept || isInlineNow || e.command !== undefined || agents.length === 0 || agents.some(a => drafts.has(a.id))) return
+        if (agents.every(a => a.status !== 'running')) await $.ui.close({ id: PANE })
+      })
     }
 
     return next(e)
@@ -202,6 +220,7 @@ export const register: Register = on => {
     if (word === 'close') {
       focused = drafted = undefined
       drafts.clear()
+      isKept = false
       await update($, crew, c => ({ ...c, isClosed: true }))
       await $.ui.close({ id: PANE })
 
@@ -218,6 +237,7 @@ export const register: Register = on => {
       return { text: 'Use /ringside, or /ringside next, prev, clear or close.' }
     }
     await update($, crew, c => ({ ...c, isClosed: false }))
+    isKept = true
     // paging leaves the keyboard at the prompt
     const opened = await show($, word === '')
 
@@ -327,6 +347,7 @@ export const register: Register = on => {
     const c = await read($, crew)
     const width = Math.max(10, e.props.bodyColumns - 2 * PADDING)
     const isInline = e.props.placement === 'inline'
+    isInlineNow = isInline
     const height = Math.max(3, e.props.scroll.bodyRows - 1)
 
     if (c.agents.length === 0) {
@@ -341,10 +362,10 @@ export const register: Register = on => {
     const byId = (id: string) => c.agents.find(a => a.id === id)
     const found = (ids: string[]) => ids.flatMap(id => byId(id) ?? [])
     drawn = plan(
-      c.agents,
+      c.agents.map(a => (drafts.has(a.id) ? { ...a, isSeen: false } : a)),
       { width, height, isInline, isFocused: e.props.isFocused },
       c.page,
-      { inUse: drafted ?? focused, drafted },
+      { inUse: focused ?? drafted, drafted },
       drawn,
     )
     const view = { ...drawn, tiles: found(drawn.tiles), lines: found(drawn.lines) }
@@ -586,6 +607,8 @@ async function open($: EngineInterface, id: string, isShown: boolean, hasKeys: b
   if (moved.deny !== undefined) {
     const hint = hasWindow ? ' Write in the window instead.' : ''
     $.ui.toast(`no transcript to show (${oneLine(moved.deny)}).${hint}`)
+    // a line has no field: unfold it
+    if (!hasWindow) await quiet(() => patch($, id, () => ({ isSeen: false })))
     if (hasWindow) {
       await quiet(async () => {
         if ((await $.ui.focus({ requestId: PANE, key: `say:${id}` })).deny === undefined) focused = id
@@ -653,14 +676,15 @@ function turnPage($: EngineInterface, by: number) {
   return update($, crew, c => ({ ...c, page: (drawn.index + by + drawn.pages) % drawn.pages }))
 }
 
-function clear($: EngineInterface) {
+async function clear($: EngineInterface) {
   focused = drafted = undefined
 
-  return update($, crew, c => ({
+  await update($, crew, c => ({
     ...c,
     page: 0,
     agents: c.agents.filter(a => a.status === 'running'),
   }))
+  if ((await read($, crew)).agents.length === 0) await quiet(() => $.ui.close({ id: PANE }))
 }
 
 /** Follows `$.agent.list()` for what no event says, and advances the timers. */
@@ -675,7 +699,9 @@ async function tick($: EngineInterface) {
     if (a.status !== 'running') {
       // its turn ended while it waits on background work of its own
       if (status === 'waiting') {
+        const isFirst = running(await read($, crew)) === 0
         await patch($, a.id, () => ({ status: 'running', endedAt: undefined, report: undefined }))
+        if (isFirst && !c.isClosed) await show($)
       }
     } else if (status === 'completed') await end($, a.id, 'done', now)
     else if (status === 'failed' || status === 'killed') await end($, a.id, 'failed', now)

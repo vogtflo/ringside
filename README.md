@@ -33,7 +33,7 @@ Ask Claude for something that uses subagents. The pane opens by itself.
 - **See everything:** click an agent's name to show its transcript in the main view. Click it again to go back.
 - **Write:** click the field at the bottom of a window, type and press `Enter`.
 
-If the windows do not all fit, finished agents shrink to one line each. What still does not fit goes on more pages.
+While other agents run, a finished agent you have seen shrinks to one line. If the windows do not all fit, all finished agents shrink. What still does not fit goes on more pages.
 
 | Mark | Meaning |
 | --- | --- |
@@ -53,6 +53,8 @@ If the windows do not all fit, finished agents shrink to one line each. What sti
 | | `Esc` | Back to the prompt |
 
 In a text field, `n`, `p` and `c` type letters.
+
+When all agents are finished, your next prompt closes the pane. `/ringside` opens it again, and then it stays. A field with unsent text also keeps it open.
 
 A pane you close stays closed. It can open again when Claude starts new agents after your next prompt.
 
